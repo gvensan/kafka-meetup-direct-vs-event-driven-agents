@@ -1,0 +1,115 @@
+# FraudInvestigator — the rehabilitated conductor (talk slides 25 & 34).
+# (Named distinctly from SAM's stock "OrchestratorAgent" so the two never
+# collide on a shared broker/namespace — same A2A queue, same agent card.)
+#
+# It is NOT a synchronous in-memory hub (that is Beat 1, src/orchestrator/
+# sync_orchestrator.py). It is a first-class mesh participant: it receives the
+# flagged-transaction task over its own durable A2A queue and drives the
+# specialists (Intake -> FraudScoring -> Enrichment -> Decision) by A2A peer
+# delegation over the broker. The specialists never call each other — every
+# request originates from the Orchestrator and every response returns to it
+# (hub-and-spoke, exactly like SAM's default pattern). It can be killed mid-flight
+# and its queue holds the task until it restarts; idempotency keeps replay safe.
+
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: orchestrator_agent.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: "FraudInvestigator__app"
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+      # Durable A2A queue so a killed orchestrator's in-flight task parks on the
+      # broker and is redelivered on restart (the slide-25 "its queue waits for it").
+      temporary_queue: false
+
+      # Horizontal scaling prerequisite: a NON-EXCLUSIVE durable queue lets multiple
+      # instances of this agent bind and the broker round-robin tasks across them
+      # (demo-op.sh scale <agent> <n>). NOTE: SAM 1.28's app layer does NOT forward
+      # this flag to its implicit broker_input (fixed allowlist in
+      # solace_ai_connector/flow/app.py), so the access type is enforced broker-side:
+      # demo-op `scale` and broker-setup.sh PATCH the queue via SEMP. The flag is
+      # kept declaratively for when SAM forwards it.
+      queue_non_exclusive: true
+    app_config:
+      namespace: "${NAMESPACE}"
+      supports_streaming: true
+      agent_name: "FraudInvestigator"
+      display_name: "Fraud Investigator"
+      model: *planning_model
+      # The orchestrator only delegates (peer tools) — it handles no artifacts. Skip
+      # the 7 auto-injected artifact_management tools: a smaller, simpler tool set is
+      # far more reliable for weaker models (a bloated tool payload made haiku error).
+      auto_inject_artifact_tools: false
+
+      instruction: |
+        You are the FraudInvestigator — the single coordinator of an agentic
+        fraud investigation running over an event mesh. You receive a flagged-
+        transaction event (raw JSON, carrying a correlationId).
+
+        Drive the investigation by delegating to specialist agents. You MUST
+        actually call each peer agent (fire the delegation tool) — do NOT just
+        describe or announce a hand-off, and do NOT stop early:
+
+        1. Delegate to the `Intake` agent, passing the FULL raw flagged-transaction
+           event (include the correlationId if one is present in your task). Intake
+           normalizes it into a canonical record and returns the correlationId.
+           Capture that correlationId.
+        2. FAN OUT IN PARALLEL: in your NEXT SINGLE turn, call BOTH the
+           `FraudScoring` peer tool ("Score the fraud risk for correlationId
+           <correlationId>.") AND the `Enrichment` peer tool ("Enrich customer
+           history for correlationId <correlationId>.") — two tool calls in the
+           SAME response. They are independent; do NOT serialize them. Wait for
+           BOTH to return.
+        3. Only after BOTH have returned, delegate to the `Decision` agent,
+           stating ONLY the correlationId, e.g. "Decide the verdict for
+           correlationId <correlationId>."
+        4. Report the final verdict that Decision returns.
+
+        Rules: run the whole pipeline autonomously — never ask the user anything.
+        The specialists do NOT call each other; you are the only coordinator. The
+        task is NOT complete until Decision has returned a verdict.
+
+        Be terse and FAST: do NOT narrate, summarize, or comment between steps —
+        just fire the next delegation tool. Only your final message (after Decision
+        returns) should contain prose, and keep it to one line with the verdict.
+
+      # No custom tools — the peer_Intake / peer_FraudScoring / peer_Enrichment /
+      # peer_Decision delegation tools are auto-injected from discovery + allow_list.
+
+      session_service:
+        type: "sql"
+        default_behavior: "PERSISTENT"
+        database_url: "${ORCH_DATABASE_URL, sqlite:///db/orchestrator.db}"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+      enable_artifact_content_instruction: true
+      data_tools_config: *default_data_tools_config
+      auto_summarization: *default_auto_summarization
+
+      agent_card:
+        description: |
+          Coordinate an end-to-end fraud investigation by delegating to the Intake,
+          Fraud-Scoring, Enrichment and Decision agents in sequence over A2A, and
+          returning the final verdict.
+        defaultInputModes: [text]
+        defaultOutputModes: [text, file]
+        skills:
+          - id: investigate_fraud
+            name: Investigate Flagged Transaction
+            description: Drive the Intake -> Fraud-Scoring -> Enrichment -> Decision pipeline for a flagged transaction and return the verdict.
+
+      agent_card_publishing:
+        interval_seconds: 10
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["*"]
+        deny_list: []
+        request_timeout_seconds: 600

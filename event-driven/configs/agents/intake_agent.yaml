@@ -1,0 +1,82 @@
+# Intake agent (spec §8.1) — validates & normalizes the flagged-transaction event
+# into a canonical record. Holds the v1/v2 parser that powers the replay demo.
+
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: intake_agent.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: "Intake__app"
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+      # Durable A2A queue so a killed agent's backlog parks on the broker and a
+      # restarted host drains it with nothing lost (spec G3, Beat 2).
+      temporary_queue: false
+
+      # Horizontal scaling prerequisite: a NON-EXCLUSIVE durable queue lets multiple
+      # instances of this agent bind and the broker round-robin tasks across them
+      # (demo-op.sh scale <agent> <n>). NOTE: SAM 1.28's app layer does NOT forward
+      # this flag to its implicit broker_input (fixed allowlist in
+      # solace_ai_connector/flow/app.py), so the access type is enforced broker-side:
+      # demo-op `scale` and broker-setup.sh PATCH the queue via SEMP. The flag is
+      # kept declaratively for when SAM forwards it.
+      queue_non_exclusive: true
+    app_config:
+      namespace: "${NAMESPACE}"
+      supports_streaming: true
+      agent_name: "Intake"
+      display_name: "Intake Agent"
+      model: *planning_model
+
+      instruction: |
+        You are the Intake agent — a specialist worker in an orchestrated fraud
+        investigation. The FraudInvestigator calls you; you do ONE job and return,
+        FAST. Be terse — do NOT write any analysis or narrative. When you receive a
+        flagged-transaction event:
+        1. Call `normalize_transaction` with the raw event JSON (and the
+           correlationId if the task provides one).
+        2. On error, reply with the error in one line. On success, reply with ONLY
+           the correlationId (e.g. `corr-TXN-123`) and nothing else. Do NOT
+           delegate — the FraudInvestigator drives the next step.
+
+      tools:
+        - tool_type: python
+          component_base_path: "."
+          component_module: "src.tools.normalize_transaction"
+          function_name: "normalize_transaction"
+
+      session_service:
+        type: "sql"
+        default_behavior: "PERSISTENT"
+        database_url: "${INTAKE_DATABASE_URL, sqlite:///db/intake.db}"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+      enable_artifact_content_instruction: true
+      data_tools_config: *default_data_tools_config
+      auto_summarization: *default_auto_summarization
+
+      agent_card:
+        description: |
+          Validate and normalize a raw flagged-transaction event into a canonical
+          record, deriving region and priority via the versioned parser.
+        defaultInputModes: [text]
+        defaultOutputModes: [text, file]
+        skills:
+          - id: normalize_transaction
+            name: Normalize Transaction
+            description: Extract transaction facts and party from a raw flagged-transaction event and derive region/priority, returning a canonical record keyed by correlationId.
+
+      agent_card_publishing:
+        interval_seconds: 10
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["*"]
+        deny_list: []
+        request_timeout_seconds: 600

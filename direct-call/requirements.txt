@@ -1,0 +1,5 @@
+google-adk[a2a]>=1.18
+fastapi
+uvicorn
+requests
+litellm

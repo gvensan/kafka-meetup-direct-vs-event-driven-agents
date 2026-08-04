@@ -1,0 +1,975 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Agentic Fraud Investigation — Solace Mesh Console</title>
+  <!-- mqtt.js over WebSocket: pure-observer + producer, never in the agents' critical path -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    /* ---- Solace brand palette (Brand Book v3.0) ---- */
+    :root {
+      --classic-green:#00C895; --bright-green:#ABFF88; --spring-green:#C7FFCB;
+      --deep-blue:#093B5F; --dark-blue:#08223C; --dark-green:#009193;
+      --sky-blue:#C2F7FF; --sunrise:#FFF7C2; --orange:#FCA829; --white:#FFFFFF;
+      --gray12:#F4F4F4; --gray13:#EAEAEA; --gray14:#D6D6D6;
+      /* dark-mode surfaces (developer tools are always dark mode, Brand Book p19) */
+      --bg:var(--dark-blue); --panel:var(--deep-blue); --panel2:#0c2c49;
+      --border:#15466e; --text:#eaf3f7; --muted:#7fa8bf;
+      /* stage accents */
+      --ingress:var(--sky-blue); --intake:var(--bright-green); --fraud:var(--classic-green);
+      --enrich:var(--dark-green); --decision:var(--orange); --sanctions:var(--spring-green);
+      --approve:var(--classic-green); --review:var(--sunrise); --decline:var(--orange);
+      --err:#ff6b6b;
+    }
+    /* ---- light theme (toggled via the ☾/☀ button; persisted) ---- */
+    body.light {
+      --bg:#eef3f8; --panel:#ffffff; --panel2:#eef4fa;
+      --border:#d3e0ec; --text:#132a3f; --muted:#5b7488;
+      --ingress:#0e97b5; --intake:#1a9e4b; --sanctions:#0ea578; --review:#cf9500;
+    }
+    body.light header { background:linear-gradient(90deg,#eaf0f6,#dfe8f1); }
+    body.light button { background:#e9eff5; color:var(--text); }
+    body.light button:hover { background:#dbe6ef; }
+    body.light #conn, body.light .stat { background:#dde8f1; color:var(--muted); }
+    body.light #conn.ok, body.light .stat.up { background:#d6f0e6; }
+    body.light #conn.bad, body.light .stat.down { background:#fbe0e0; }
+    body.light .row { border-bottom-color:#e6edf4; }
+    body.light .gedge, body.light .gedge.branch { stroke:#c4d3e1; }
+    body.light .details-btn, body.light .qmark, body.light .pane .collapse,
+    body.light .graphctl button, body.light .modal .kv .k { background:#eef4fa; }
+    body.light .modal-back { background:rgba(20,40,60,.30); }
+    body.light select, body.light input { background:#ffffff; color:var(--text); }
+    body.light .vchip { background:#dde8f1; color:var(--muted); }
+    body.light .gnode.hub rect { fill:#e7eefb; }
+    body.light .modal pre { background:#f2f6fb; color:#1d3a52; }
+    body.light .tag { filter:none; }
+    * { box-sizing:border-box; }
+    html,body { height:100%; }
+    body { margin:0; background:var(--bg); color:var(--text);
+      font:14px/1.55 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+      display:flex; flex-direction:column; height:100vh; overflow:hidden; }
+    header, .verdictbar, .lane { flex:0 0 auto; }
+    .mono { font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace; }
+    code { font-family:"IBM Plex Mono",ui-monospace,monospace; }
+
+    /* ---- header ---- */
+    header { display:flex; align-items:center; gap:18px; padding:14px 22px;
+      border-bottom:1px solid var(--border); background:linear-gradient(90deg,var(--dark-blue),var(--deep-blue)); }
+    .brandlogo { height:30px; width:auto; display:block; }
+    .wordmark { font-family:Georgia,"Times New Roman",serif; font-size:26px; font-weight:700;
+      color:var(--classic-green); letter-spacing:-.5px; line-height:1; }
+    .wordmark .dot { color:var(--classic-green); }
+    .titlebox h1 { margin:0; font-size:15px; font-weight:600; letter-spacing:.2px; }
+    .titlebox .sub { margin:0; font-size:11px; color:var(--muted); letter-spacing:.6px; text-transform:uppercase; }
+    /* ---- mode switch (Direct Calls | Event-Driven) ---- */
+    .modebar { display:flex; gap:0; border:1px solid var(--border); border-radius:9px; overflow:hidden; }
+    .modebtn { border:none; border-radius:0; padding:7px 14px; font-size:12px; font-weight:600;
+      background:transparent; color:var(--muted); cursor:pointer; }
+    .modebtn + .modebtn { border-left:1px solid var(--border); }
+    .modebtn.on { background:var(--classic-green); color:var(--dark-blue); cursor:default; }
+    .modebtn:not(.on):hover { color:var(--bright-green); background:#11365a; }
+    body.light .modebtn.on { background:var(--classic-green); color:#08223C; }
+    #conn { font-size:12px; padding:3px 10px; border-radius:11px; background:#11365a; color:var(--muted); }
+    #conn.ok { background:#06372a; color:var(--classic-green); }
+    #conn.bad { background:#3a1414; color:var(--err); }
+    .circles { margin-left:auto; display:flex; gap:0; }
+    .circles svg circle { fill:none; stroke:var(--classic-green); stroke-width:2; opacity:.85; }
+    button { background:#11365a; color:var(--text); border:1px solid var(--border); border-radius:7px;
+      padding:7px 12px; cursor:pointer; font:inherit; font-size:12px; font-weight:500; transition:.12s; }
+    button:hover { background:#17446e; border-color:var(--classic-green); }
+    button.go { background:var(--classic-green); border-color:var(--classic-green); color:var(--dark-blue); font-weight:700; }
+    button.go:hover { background:#00e0a6; }
+    button.warn { background:var(--orange); border-color:var(--orange); color:var(--dark-blue); font-weight:600; }
+    button.warn:hover { filter:brightness(1.07); }
+    button.ghost { background:transparent; }
+    .reset { margin-left:8px; }
+    .theme-toggle { margin-left:8px; width:34px; padding:7px 0; text-align:center; font-size:14px; }
+
+    /* ---- verdict banner ---- */
+    .verdictbar { display:flex; align-items:center; gap:14px; padding:9px 22px;
+      border-bottom:1px solid var(--border); background:var(--panel2); font-size:13px; }
+    .verdictbar .lbl { color:var(--muted); text-transform:uppercase; letter-spacing:.6px; font-size:11px; }
+    .vchip { font-weight:700; padding:3px 12px; border-radius:20px; background:#11365a; color:var(--muted); letter-spacing:.5px; }
+    .vchip.APPROVE { background:var(--approve); color:var(--dark-blue); }
+    .vchip.REVIEW  { background:var(--review); color:#5a4500; }
+    .vchip.DECLINE { background:var(--decline); color:var(--dark-blue); }
+    .verdictbar .meta { color:var(--muted); font-size:12px; }
+
+    /* ---- pipeline lane ---- */
+    .lane { display:flex; align-items:stretch; gap:6px; padding:16px 22px 6px; }
+    /* Fraud-Scoring + Sanctions share one tile-width, side by side (compact) — the
+       dotted link shows Sanctions subscribing to Fraud's scored output. */
+    .stage-pair { flex:1.5; min-width:0; display:flex; align-items:stretch; gap:0; }
+    .stage-pair > .stage { flex:1 1 0; min-width:0; }
+    .pair-conn { flex:0 0 16px; align-self:center; border-top:2px dotted var(--sanctions); }
+    .stage.compact { padding:9px 10px; }
+    .stage.compact h2 { font-size:11px; margin-bottom:5px; gap:5px; }
+    .stage.compact h2 .stat { font-size:8.5px; padding:1px 5px; letter-spacing:.2px; }
+    .stage.compact .count { font-size:16px; }
+    .stage.compact .sub { font-size:10px; }
+    .stage.compact .qmark { width:14px; height:14px; font-size:9px; line-height:12px; }
+    .stage { flex:1; background:var(--panel); border:1px solid var(--border); border-radius:11px;
+      padding:12px 14px; position:relative; overflow:hidden; }
+    .stage::before { content:""; position:absolute; top:0; left:0; right:0; height:3px; background:var(--accent,var(--muted)); }
+    .stage.ingress{--accent:var(--ingress);} .stage.intake{--accent:var(--intake);}
+    .stage.fraud{--accent:var(--fraud);} .stage.enrich{--accent:var(--enrich);}
+    .stage.decision{--accent:var(--decision);} .stage.sanctions{--accent:var(--sanctions);}
+    .stage h2 { margin:0 0 8px; font-size:13px; font-weight:600; display:flex; align-items:center; gap:8px; }
+    .stage .cap { width:9px; height:9px; border-radius:50%; background:var(--accent); display:inline-block; }
+    .stat { font-size:10px; font-weight:600; padding:1px 8px; border-radius:9px; background:#11365a; color:var(--muted);
+      margin-left:auto; letter-spacing:.4px; }
+    .stat.up { background:#06372a; color:var(--classic-green); }
+    .stat.down { background:#3a1414; color:var(--err); }
+    .stage .count { font-size:24px; font-weight:700; line-height:1.1; display:inline-block; }
+    .stage .sub { color:var(--muted); font-size:11px; }
+    /* live occupancy: how many investigations are INSIDE this stage right now */
+    .busy { display:none; margin-left:8px; font-size:11px; font-weight:700; color:var(--orange);
+      background:rgba(252,168,41,.14); border:1px solid rgba(252,168,41,.35);
+      padding:1px 8px; border-radius:9px; vertical-align:6px; white-space:nowrap; }
+    .busy.on { display:inline-block; animation:busypulse 1.1s ease infinite alternate; }
+    @keyframes busypulse { from{opacity:.6;} to{opacity:1;} }
+    .stage .qd { margin-top:5px; font-size:11px; color:var(--muted); min-height:14px; }
+    .stage .qd.hot { color:var(--orange); font-weight:700; }
+    .stage.dim { opacity:.42; }
+    .stage.dim .stat { background:transparent; }
+    .stage.pulse { animation:pulse .65s ease; }
+    @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(0,200,149,.55);} 100%{box-shadow:0 0 0 16px rgba(0,200,149,0);} }
+    .arrow { align-self:center; color:var(--muted); font-size:20px; padding:0 2px; }
+    .qmark { width:16px; height:16px; padding:0; border-radius:50%; border:1px solid var(--border);
+      background:var(--panel2); color:var(--muted); font-size:11px; font-weight:700; line-height:14px;
+      text-align:center; cursor:pointer; flex:0 0 auto; }
+    .qmark:hover { color:var(--bright-green); border-color:var(--classic-green); }
+    .modal .kv .v.prose { word-break:normal; line-height:1.55; }
+    .sidecar .hint { color:var(--muted); font-size:11px; }
+
+    /* ---- main grid ---- */
+    main { display:grid; grid-template-columns:1fr 340px; grid-template-rows:minmax(0,1fr);
+      gap:14px; padding:12px 22px 22px; flex:1 1 auto; min-height:0; overflow:hidden; }
+    .panel.obs { display:flex; flex-direction:column; }
+    .rightcol { display:flex; flex-direction:column; min-height:0; }
+    .rightcol > .panel { flex:1; display:flex; flex-direction:column; }
+    .rightcol .driver { flex:1; justify-content:space-between; }
+    .panel { background:var(--panel); border:1px solid var(--border); border-radius:11px; overflow:hidden; }
+    .panel h3 { margin:0; padding:10px 14px; font-size:11px; border-bottom:1px solid var(--border);
+      color:var(--muted); text-transform:uppercase; letter-spacing:.7px; font-weight:600;
+      font-family:"IBM Plex Mono",monospace; }
+    #feed { height:52vh; overflow:auto; padding:4px 0; }
+    .row { padding:7px 14px; border-bottom:1px solid #0e3050; }
+    .row .line { display:grid; grid-template-columns:64px 1fr; gap:9px; white-space:nowrap; overflow:hidden; }
+    .row .t { color:var(--muted); font-size:11px; }
+    .row .b { overflow:hidden; text-overflow:ellipsis; }
+    .row .topic { color:#5f93b3; font-size:10.5px; margin-left:73px; margin-top:1px; }
+    .row .sub2 { margin-left:73px; margin-top:3px; color:#9fc0d2; font-size:11.5px; white-space:normal; line-height:1.4; }
+    .tag { display:inline-block; padding:1px 8px; border-radius:5px; font-size:11px; margin-right:7px; font-weight:600; }
+    .tag.ingress{background:#11384f;color:var(--sky-blue);} .tag.intake{background:#1d3a18;color:var(--bright-green);}
+    .tag.fraud{background:#06372a;color:var(--classic-green);} .tag.enrich{background:#06363a;color:#6fe0e2;}
+    .tag.decision{background:#3a2a08;color:var(--orange);} .tag.sanctions{background:#1d3a2a;color:var(--spring-green);}
+    .tag.skipped{background:#2a2410;color:var(--sunrise);} .tag.error{background:#3a1414;color:var(--err);}
+    .corr { color:var(--muted); font-family:"IBM Plex Mono",monospace; font-size:11px; }
+
+    .vital { display:flex; justify-content:space-between; align-items:center; padding:6px 14px; border-bottom:1px solid #0e3050; font-size:12px; }
+    .vital .qn { font-family:"IBM Plex Mono",monospace; font-size:11px; color:#bcd6e3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .vital .d { font-weight:700; min-width:26px; text-align:right; }
+    .vital .d.hot { color:var(--orange); }
+    .vital.dmq .qn { color:var(--orange); }
+    .dot2 { width:7px; height:7px; border-radius:50%; display:inline-block; margin-right:6px; background:#3a4a55; }
+    .dot2.on { background:var(--classic-green); } .dot2.off { background:var(--err); }
+    /* per-row details button + modal */
+    .row { position:relative; }
+    .row .details-btn { position:absolute; top:8px; right:10px; padding:1px 8px; font-size:11px;
+      border:1px solid var(--border); border-radius:6px; background:var(--panel2); color:var(--muted);
+      cursor:pointer; opacity:0; transition:opacity .12s; }
+    .row:hover .details-btn { opacity:1; }
+    .row .details-btn:hover { color:var(--bright-green); border-color:var(--classic-green); }
+    .modal-back { position:fixed; inset:0; background:rgba(3,12,22,.72); display:none;
+      align-items:center; justify-content:center; z-index:100; }
+    .modal-back.open { display:flex; }
+    .modal { background:var(--panel); border:1px solid var(--border); border-radius:12px;
+      width:min(680px,92vw); max-height:82vh; overflow:auto; box-shadow:0 18px 50px rgba(0,0,0,.5); }
+    .modal h3 { margin:0; padding:12px 16px; font-size:12px; letter-spacing:.06em; text-transform:uppercase;
+      border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; }
+    .modal .x { cursor:pointer; color:var(--muted); font-size:18px; line-height:1; }
+    .modal .x:hover { color:var(--err); }
+    .modal .body { padding:14px 16px; }
+    .modal .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; font-size:12px; margin-bottom:12px; }
+    .modal .kv .k { color:var(--muted); font-family:"IBM Plex Mono",monospace; }
+    .modal .kv .v { font-family:"IBM Plex Mono",monospace; word-break:break-all; }
+    .modal pre { margin:0; padding:12px; background:var(--dark-blue); border:1px solid var(--border);
+      border-radius:8px; font-family:"IBM Plex Mono",monospace; font-size:11.5px; line-height:1.5;
+      overflow:auto; white-space:pre-wrap; color:#cfe6f0; }
+
+    .driver { padding:12px 14px; display:flex; flex-direction:column; gap:10px; }
+    .driver .grp { display:flex; gap:7px; flex-wrap:wrap; align-items:center; }
+    .driver .glabel { font-size:10px; color:var(--muted); text-transform:uppercase; letter-spacing:.6px; width:100%; margin-bottom:-3px; font-family:"IBM Plex Mono",monospace; display:flex; align-items:center; justify-content:space-between; gap:6px; }
+    .driver .glabel .qmark { text-transform:none; letter-spacing:0; flex:0 0 auto; }
+    .driver .btnwrap { display:inline-flex; align-items:center; gap:2px; }
+    .driver .btnwrap .qmark { width:14px; height:14px; font-size:8.5px; line-height:12px; opacity:.55; text-transform:none; letter-spacing:0; }
+    .driver .btnwrap .qmark:hover { opacity:1; }
+    select,input { background:var(--dark-blue); color:var(--text); border:1px solid var(--border); border-radius:7px; padding:6px 8px; font:inherit; font-size:12px; }
+    hr { border:none; border-top:1px solid var(--border); margin:2px 0; }
+    .note { color:var(--muted); font-size:11px; padding:0 14px 12px; line-height:1.45; }
+    .beat { font-size:9.5px; background:#11365a; color:var(--classic-green); padding:1px 6px; border-radius:6px; font-family:"IBM Plex Mono",monospace; }
+
+    /* ---- split observer (text feed | A2A flow graph) ---- */
+    .obs .split { display:flex; flex:1 1 auto; min-height:0; }
+    .pane { flex:1 1 50%; min-width:0; display:flex; flex-direction:column; overflow:hidden; }
+    .pane + .pane { border-left:1px solid var(--border); }
+    .pane > h3 { flex:0 0 auto; display:flex; align-items:center; gap:8px; }
+    .pane .ptitle { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .pane .collapse { background:var(--panel2); border:1px solid var(--border); color:var(--muted);
+      border-radius:6px; cursor:pointer; font-size:12px; line-height:1; padding:2px 7px; flex:0 0 auto; }
+    .pane .collapse:hover { color:var(--bright-green); border-color:var(--classic-green); }
+    #feed { flex:1; height:auto; overflow:auto; padding:4px 0; min-height:0; }
+    #graphWrap { flex:1; min-height:0; position:relative; overflow:hidden; background:
+      radial-gradient(1200px 400px at 60% 0%, var(--panel2) 0%, var(--panel) 70%); }
+    #graphSvg { width:100%; height:100%; display:block; }
+    .graphlegend { position:absolute; bottom:8px; left:0; right:0; text-align:center;
+      font:10.5px "IBM Plex Mono",monospace; color:var(--muted); pointer-events:none; }
+    .graphctl { position:absolute; top:8px; right:8px; display:flex; flex-direction:column; gap:4px; z-index:2; }
+    .graphctl button { width:26px; height:26px; border:1px solid var(--border); background:var(--panel2);
+      color:var(--muted); border-radius:6px; cursor:pointer; font-size:15px; line-height:1; padding:0; }
+    .graphctl button:hover { color:var(--bright-green); border-color:var(--classic-green); }
+    /* ---- draggable splitter between the two panes ---- */
+    .splitter { flex:0 0 14px; display:flex; flex-direction:column; align-items:center;
+      justify-content:center; gap:8px; background:var(--panel2);
+      border-left:1px solid var(--border); border-right:1px solid var(--border);
+      cursor:col-resize; user-select:none; touch-action:none; }
+    .splitter:hover { background:#17446e; }
+    .splitter .splbtn { width:14px; height:24px; padding:0; border:none; background:transparent;
+      color:var(--muted); font-size:13px; cursor:pointer; border-radius:4px; }
+    .splitter .splbtn:hover { color:var(--bright-green); background:rgba(0,200,149,.12); }
+    .splitter .splgrip { color:var(--muted); font-size:13px; letter-spacing:1px;
+      pointer-events:none; line-height:1.1; }
+    body.light .splitter { background:#e9eff5; }
+    body.light .splitter:hover { background:#dbe6ef; }
+    .pane.collapsed { flex:0 0 0 !important; min-width:0; overflow:hidden; }
+    .pane.collapsed > * { display:none; }
+    /* graph node/edge/particle styling */
+    .gnode rect { fill:var(--panel2); stroke:var(--accent,var(--muted)); stroke-width:1.5; }
+    .gnode.dim rect { opacity:.4; }
+    .gnode.dim { opacity:.55; }
+    .gnode.hub rect { stroke-width:2.5; fill:#12233a; }
+    .gnode.hub .nlabel { font-size:13px; }
+    .gnode .nlabel { fill:var(--text); font:600 12px "IBM Plex Sans",system-ui; }
+    .gnode .nsub { fill:var(--muted); font:10px "IBM Plex Mono",monospace; }
+    .gnode .ring { fill:none; stroke:var(--accent); stroke-width:2; opacity:0; }
+    .gnode.active .ring { animation:gring 1.1s ease-out infinite; }
+    @keyframes gring { 0%{opacity:.9; r:22;} 100%{opacity:0; r:40;} }
+    .gnode.beat rect { animation:gbeat .5s ease; }
+    @keyframes gbeat { 0%{filter:brightness(1.9);} 100%{filter:brightness(1);} }
+    .gedge { stroke:#22496a; stroke-width:2; fill:none; }
+    .gedge.branch { stroke-dasharray:4 4; stroke:#2a527a; }
+    .gorch rect { fill:none; stroke:#39587a; stroke-width:1.5; stroke-dasharray:5 5; }
+    .gorch.on rect { stroke:var(--sanctions); stroke-dasharray:none; fill:var(--panel2); }
+    .gorch .olabel { fill:var(--muted); font:600 11px "IBM Plex Sans",system-ui; }
+    .gorch .osub { fill:#5f7d95; font:9.5px "IBM Plex Mono",monospace; }
+    .gpacket { fill:var(--accent,#fff); filter:drop-shadow(0 0 7px var(--accent,#fff)); }
+    .gpacket.trail { opacity:.35; }
+    .gedge.flowing { stroke:#7fd8ff; stroke-width:3; opacity:1; }
+    .gplabel { fill:#dff3ff; font:9px "IBM Plex Mono",monospace; }
+    .glegend { fill:var(--muted); font:10px "IBM Plex Mono",monospace; }
+  </style>
+</head>
+<body>
+  <header>
+    <img class="brandlogo" src="/static/solace-logo-2025-green.png" alt="Solace" />
+    <div class="titlebox">
+      <h1>Agentic Fraud Investigation</h1>
+      <p class="sub mono">Agent Mesh Console</p>
+    </div>
+    <div class="modebar" title="Same investigation, two substrates">
+      <button class="modebtn" id="toDirect" onclick="gotoDirect()" title="Switch to the direct-call demo (point-to-point A2A over HTTP)">⛓ Direct Calls</button>
+      <button class="modebtn on">⚡ Event-Driven</button>
+    </div>
+    <span id="conn" class="mono">connecting…</span>
+    <div class="circles" title="event-driven mesh">
+      <svg width="116" height="30" viewBox="0 0 116 30"><circle cx="15" cy="15" r="13"/><circle cx="41" cy="15" r="13"/><circle cx="67" cy="15" r="13"/><circle cx="93" cy="15" r="13"/></svg>
+    </div>
+    <button class="theme-toggle" onclick="toggleTheme()" title="Toggle light / dark theme">☾</button>
+    <button class="warn reset" onclick="resetAll()" title="Full reset: clear feed + counters, reset server state (idempotency + record store), AND purge broker DMQs + reset the replay log. Live agents/queues are untouched. Note: replay-log reset means only events injected AFTER this can be replayed.">↻ Reset demo</button>
+  </header>
+
+  <div class="verdictbar">
+    <span class="lbl mono">Latest verdict</span>
+    <span id="verdict" class="vchip">—</span>
+    <span id="verdictMeta" class="meta"></span>
+  </div>
+
+  <div class="lane">
+    <div class="stage ingress" id="s-ingress"><h2><span class="cap"></span>Ingress<span class="stat" id="st-ingress">—</span><button class="qmark" onclick="showAgentInfo('ingress')">?</button></h2><div class="count" id="c-ingress">0</div><div class="sub">gateway · flagged feed</div></div>
+    <div class="arrow">→</div>
+    <div class="stage intake" id="s-intake"><h2><span class="cap"></span>Intake<span class="stat" id="st-intake">—</span><button class="qmark" onclick="showAgentInfo('intake')">?</button></h2><div class="count" id="c-intake">0</div><span class="busy" id="b-intake"></span><div class="sub" id="d-intake">normalize · v?</div></div>
+    <div class="arrow">→</div>
+    <div class="stage-pair">
+      <div class="stage fraud compact" id="s-fraud"><h2><span class="cap"></span>Fraud<span class="stat" id="st-fraud">—</span><button class="qmark" onclick="showAgentInfo('fraud')">?</button></h2><div class="count" id="c-fraud">0</div><span class="busy" id="b-fraud"></span><div class="sub" id="d-fraud">score (LLM)</div></div>
+      <div class="pair-conn" title="Sanctions subscribes to acme/agent/*/scored/&gt;"></div>
+      <div class="stage sanctions dim compact" id="s-sanctions"><h2><span class="cap"></span>Sanctions<span class="stat" id="st-sanctions">not joined</span><button class="qmark" onclick="showAgentInfo('sanctions')">?</button></h2><div class="count" id="c-sanctions">0</div><div class="sub">pure subscriber</div></div>
+    </div>
+    <div class="arrow">→</div>
+    <div class="stage enrich" id="s-enrich"><h2><span class="cap"></span>Enrichment<span class="stat" id="st-enrich">—</span><button class="qmark" onclick="showAgentInfo('enrich')">?</button></h2><div class="count" id="c-enrich">0</div><span class="busy" id="b-enrich"></span><div class="sub">customer history</div></div>
+    <div class="arrow">→</div>
+    <div class="stage decision" id="s-decision"><h2><span class="cap"></span>Decision<span class="stat" id="st-decision">—</span><button class="qmark" onclick="showAgentInfo('decision')">?</button></h2><div class="count" id="c-decision">0</div><span class="busy" id="b-decision"></span><div class="sub" id="d-decision">verdict · idempotent</div></div>
+  </div>
+
+  <main>
+    <div class="panel obs">
+      <div class="split" id="obsSplit">
+        <section class="pane" id="paneFeed">
+          <h3><span class="ptitle">Observer — live acme/agent/&gt; &nbsp;("topics fly")</span><button class="collapse" onclick="clearFeed()" title="clear messages">🗑</button></h3>
+          <div id="feed"></div>
+        </section>
+        <div class="splitter" id="obsSplitter" title="drag to resize · double-click to reset 50/50">
+          <button class="splbtn" id="splLeft" title="collapse the feed">⇤</button>
+          <div class="splgrip">⋮<br>⋮</div>
+          <button class="splbtn" id="splRight" title="collapse the flow pane">⇥</button>
+        </div>
+        <section class="pane" id="paneGraph">
+          <h3><span class="ptitle">A2A Flow — fraudmesh/a2a/v1/&gt; &nbsp;(delegation animated)</span></h3>
+          <div id="graphWrap"><svg id="graphSvg" viewBox="38 14 845 343" preserveAspectRatio="xMidYMid meet"></svg><div class="graphctl"><button onclick="gZoomBy(1.25)" title="zoom in">+</button><button onclick="gZoomBy(0.8)" title="zoom out">−</button><button onclick="gResetView()" title="reset view (or double-click)">⤢</button></div><div class="graphlegend">● event flowing (request ▸ / response ◂)&nbsp;&nbsp;·&nbsp;&nbsp;hub-and-spoke: the Orchestrator drives every hop&nbsp;&nbsp;·&nbsp;&nbsp;scroll = zoom, drag = pan</div></div>
+        </section>
+      </div>
+    </div>
+
+    <div class="rightcol">
+      <div class="panel">
+        <h3>Demo driver</h3>
+        <div class="driver">
+          <div class="grp">
+            <span class="glabel">BEAT 1 - Inject a flagged transaction <button class="qmark" onclick="showBeatInfo('b1')" title="What is Beat 1?">?</button></span>
+            <span class="btnwrap" style="width:100%">
+              <select id="scenario" style="flex:1">
+                <option value="apac-high">apac-high (cross-border, card-not-present)</option>
+                <option value="domestic-low">domestic-low (ordinary POS)</option>
+              </select>
+              <button class="qmark" onclick="showBtnInfo('b1-scenario')" title="What is each scenario / message?">?</button>
+            </span>
+            <span class="btnwrap"><button class="go" onclick="injectOne()">Inject</button><button class="qmark" onclick="showBtnInfo('b1-inject')" title="What does Inject simulate?">?</button></span>
+            <span class="btnwrap"><button onclick="injectRandom()">🎲 Random</button><button class="qmark" onclick="showBtnInfo('b1-random')" title="What does Random simulate?">?</button></span>
+            <span class="btnwrap"><button class="warn" onclick="injectSanctioned()">⚠ Sanctioned</button><button class="qmark" onclick="showBtnInfo('b1-sanctioned')" title="What does Sanctioned simulate?">?</button></span>
+          </div>
+          <div class="grp">
+            <input id="burst" type="number" value="10" min="1" max="100" style="width:58px;" />
+            <span class="btnwrap"><button onclick="injectBurst()">Inject burst</button><button class="qmark" onclick="showBtnInfo('b1-burst')" title="What does Inject burst simulate?">?</button></span>
+            <span class="btnwrap"><button class="warn" onclick="injectPoison()">Inject poison</button><button class="qmark" onclick="showBtnInfo('b1-poison')" title="What does Inject poison simulate?">?</button></span>
+          </div>
+          <hr/>
+          <div class="grp">
+            <span class="glabel">Beat 2 — kill &amp; resume <button class="qmark" onclick="showBeatInfo('b2')" title="What is Beat 2?">?</button></span>
+            <span class="btnwrap"><button onclick="op('kill','FraudScoring')">Kill Fraud-Scoring</button><button class="qmark" onclick="showBtnInfo('b2-kill')" title="What does Kill simulate?">?</button></span>
+            <span class="btnwrap"><button onclick="op('restart','FraudScoring')">Restart Fraud-Scoring</button><button class="qmark" onclick="showBtnInfo('b2-restart')" title="What does Restart simulate?">?</button></span>
+            <span class="btnwrap"><button class="go" onclick="op('scale2','up')">⚖ Scale scorer ×2</button><button class="qmark" onclick="showBtnInfo('b2-scale2')" title="What does scaling out do?">?</button></span>
+            <span class="btnwrap"><button class="ghost" onclick="op('scale2','down')">×1</button><button class="qmark" onclick="showBtnInfo('b2-scale1')" title="What does scaling back do?">?</button></span>
+          </div>
+          <div class="grp">
+            <span class="glabel">Beat 3 — add an agent live <button class="qmark" onclick="showBeatInfo('b3')" title="What is Beat 3?">?</button></span>
+            <span class="btnwrap"><button class="go" onclick="op('sanctions','up')">Sanctions up</button><button class="qmark" onclick="showBtnInfo('b3-up')" title="What does Sanctions up simulate?">?</button></span>
+            <span class="btnwrap"><button class="ghost" onclick="op('sanctions','down')">down</button><button class="qmark" onclick="showBtnInfo('b3-down')" title="What does Sanctions down simulate?">?</button></span>
+          </div>
+          <div class="grp">
+            <span class="glabel">Beat 4 — fix &amp; replay <button class="qmark" onclick="showBeatInfo('b4')" title="What is Beat 4?">?</button></span>
+            <span class="btnwrap"><button onclick="op('parser','v1')">Parser v1 (buggy)</button><button class="qmark" onclick="showBtnInfo('b4-v1')" title="What does Parser v1 simulate?">?</button></span>
+            <span class="btnwrap"><button onclick="op('parser','v2')">v2 (fixed)</button><button class="qmark" onclick="showBtnInfo('b4-v2')" title="What does Parser v2 simulate?">?</button></span>
+            <span class="btnwrap"><button onclick="op('cleardedup','')">Clear dedup ↺</button><button class="qmark" onclick="showBtnInfo('b4-cleardedup')" title="What does Clear dedup do?">?</button></span>
+            <span class="btnwrap"><button class="warn" onclick="op('replay','all')">Trigger replay</button><button class="qmark" onclick="showBtnInfo('b4-replay')" title="What does Trigger replay simulate?">?</button></span>
+          </div>
+        </div>
+        <div class="note">Inject publishes to <code>acme/ops/fraud/flagged</code> like any producer. Kill/restart/parser/sanctions/replay call the backend op hook. The console is a pure observer — close it and the pipeline keeps running.</div>
+      </div>
+    </div>
+  </main>
+
+  <div class="modal-back" id="modalBack" onclick="if(event.target===this)closeDetails()">
+    <div class="modal">
+      <h3><span id="modalTitle">Event details</span><span class="x" onclick="closeDetails()">✕</span></h3>
+      <div class="body">
+        <div class="kv" id="modalMeta"></div>
+        <pre id="modalJson"></pre>
+      </div>
+    </div>
+  </div>
+
+<script>
+const counts = {ingress:0,intake:0,fraud:0,enrich:0,decision:0,sanctions:0};
+let pendingDetail = null;   // full payload of the event currently being rendered
+
+// ---- theme (dark default; light optional, persisted to localStorage) ----
+function applyTheme(t){ document.body.classList.toggle('light', t==='light');
+  const b=document.querySelector('.theme-toggle'); if(b) b.textContent=(t==='light'?'☀':'☾');
+  try{ localStorage.setItem('sam.theme', t); }catch(e){} }
+function toggleTheme(){ applyTheme(document.body.classList.contains('light')?'dark':'light'); }
+try{ applyTheme(localStorage.getItem('sam.theme')||'dark'); }catch(e){ applyTheme('dark'); }
+let cfg = {ws_url:"ws://localhost:8000", username:"default", password:"default",
+           agents_topic:"acme/agent/#", ingress_topic:"acme/ops/fraud/#",
+           a2a_topic:"fraudmesh/a2a/v1/#", namespace:"fraudmesh",
+           direct_console:"http://localhost:8003"};
+let client;
+function gotoDirect(){ window.location.href = cfg.direct_console; }
+
+async function boot() {
+  try { cfg = Object.assign(cfg, await (await fetch('/api/config')).json()); } catch(e) {}
+  buildGraph();
+  setupPanZoom();
+  setupSplitter();
+  if (cfg.parser){ setSub('d-intake', 'normalize · '+cfg.parser); gLabel('intake', cfg.parser); }
+  connect();
+  pollVitals();
+}
+
+function connect() {
+  client = mqtt.connect(cfg.ws_url, {
+    username: cfg.username, password: cfg.password,
+    protocolVersion: 5, clean: true, reconnectPeriod: 2000,
+    clientId: 'mesh-console-' + Math.floor(performance.now())
+  });
+  const c = document.getElementById('conn');
+  client.on('connect', () => { c.textContent='● connected'; c.className='ok mono';
+    client.subscribe(cfg.agents_topic); client.subscribe(cfg.ingress_topic);
+    if(cfg.a2a_topic) client.subscribe(cfg.a2a_topic); });
+  client.on('reconnect', () => { c.textContent='reconnecting…'; c.className='mono'; });
+  client.on('error', e => { c.textContent='error: '+e.message; c.className='bad mono'; });
+  client.on('close', () => { c.textContent='disconnected'; c.className='bad mono'; });
+  client.on('message', (topic, payload) => onMessage(topic, payload));
+}
+
+function onMessage(topic, payload) {
+  // A2A control-plane traffic drives the animated flow graph, not the text feed.
+  if (topic.indexOf('/a2a/v1/') !== -1) { onA2A(topic, payload); return; }
+  let env = {};
+  try { env = JSON.parse(payload.toString()); } catch(e) {}
+  const data = env.data || env;            // slide-28 envelope or raw event
+  const corr = env.correlationId || data.correlationId || '';
+  // captured by the next addRow() call (synchronous) so its details button can
+  // show the full event payload in the modal.
+  pendingDetail = { topic, correlationId: corr, payload: data, envelope: env };
+
+  if (topic.startsWith('acme/ops/fraud')) {
+    bump('ingress'); setBusy('intake', +1); gPacket('producer','gateway');
+    setTimeout(()=>{ gPacket('gateway','orchestrator'); gActivate('orchestrator'); }, 620);
+    addRow('ingress', topic, `flagged transaction received`,
+      `A flagged-transaction event landed on the ingress feed. The ingress gateway will turn it into an A2A task for the Intake agent.`, corr);
+    return;
+  }
+  // acme/agent/<capability>/<event>/v1/<txnId>
+  const parts = topic.split('/');
+  const cap = parts[2], event = parts[3];
+
+  if (cap === 'intake' && event === 'received') {
+    addRow('intake', topic, `received txn=${data.txnId||''}`,
+      `Intake received the task and is normalizing the raw event.`, corr);
+  }
+  else if (cap === 'intake' && event === 'normalized') {
+    bump('intake'); setBusy('intake', -1); setBusy('fraud', +1); setBusy('enrich', +1); fan[corr]=0;
+    setSub('d-intake', `normalize · ${data.parserVersion||'v?'}`);
+    gLabel('intake', `${data.region||''} · ${data.parserVersion||''}`); gRoundTrip('intake');
+    addRow('intake', topic, `txn=${data.txnId} region=${data.region} priority=${data.priority} (parser ${data.parserVersion})`,
+      `Intake normalized the event into a canonical record and derived region=${data.region}, priority=${data.priority} via parser ${data.parserVersion}. ${data.originCountry}→${data.txnCountry}${data.originCountry!==data.txnCountry?' is cross-border':''}. It saved the record and handed the correlationId to Fraud-Scoring.`, corr);
+  }
+  else if (cap === 'fraud' && event === 'scored') {
+    bump('fraud'); setBusy('fraud', -1); fanDone(corr);
+    const inst = data.instance || 'A'; instCounts[inst]=(instCounts[inst]||0)+1;
+    setSub('d-fraud', `score ${data.fraudScore} (${data.scoreSource}) · ${instLabel()}`);
+    gLabel('fraud', `score ${data.fraudScore} · inst ${inst}`); gRoundTrip('fraud');
+    addRow('fraud', topic, `score=${data.fraudScore} flags=${(data.redFlags||[]).length} (${data.scoreSource}) · inst ${inst}`,
+      `Fraud-Scoring produced a risk score of ${data.fraudScore}/100 [${data.scoreSource}] — ${data.rationale||''}. It handed the correlationId to Enrichment. Sanctions (if joined) also screens this scored event.`, corr);
+  }
+  else if (cap === 'enrich') {
+    bump('enrich'); setBusy('enrich', -1); fanDone(corr);
+    gLabel('enrich', `cust ${data.customerId||''}`); gRoundTrip('enrich');
+    const h = data.customerHistory||{};
+    addRow('enrich', topic, `txn=${data.txnId} customer=${data.customerId}`,
+      `Enrichment attached customer history: ${h.priorDisputes??'?'} prior disputes, avg ticket $${h.avgTicket??'?'}, ${h.chargebacks90d??'?'} chargebacks/90d. Handed the correlationId to Decision.`, corr);
+  }
+  else if (cap === 'decision' && event === 'decided') {
+    bump('decision'); setBusy('decision', -1); setVerdict(data.verdict, data);
+    gLabel('decision', data.verdict||''); gRoundTrip('decision');
+    setTimeout(()=>{ gPacket('orchestrator','gateway','resp'); gDeactivate('orchestrator'); }, 2100);
+    addRow('decision', topic, `✔ ${data.verdict} txn=${data.txnId}`,
+      `Decision applied policy to score ${data.fraudScore}${data.sanctionsHit?' + SANCTIONS HIT':''} → verdict ${data.verdict} (${data.verdictReason||''}). ✅ End of the chain.`, corr);
+  }
+  else if (cap === 'decision' && event === 'skipped') {
+    setBusy('decision', -1); gLabel('decision', '⏭ dedup'); ['orchestrator','intake','fraud','enrich','decision'].forEach(gDeactivate);
+    addRow('skipped', topic, `⏭ dedup txn=${data.txnId} (already decided)`,
+      `Decision did NOT re-decide — this correlationId was already decided (replay / redelivery). The idempotency guard short-circuited. Prior verdict: ${data.priorVerdict||'?'}. This is what makes replay safe — no double decision.`, corr);
+  }
+  else if (cap === 'sanctions' && event === 'screened') {
+    bump('sanctions'); joinSanctions(); gUndim('sanctions'); gPacket('fraud','sanctions');
+    gLabel('sanctions', data.sanctionsHit ? '⚠ HIT' : 'clear');
+    setSub2('st-sanctions', data.sanctionsHit ? '● HIT' : '● clear');
+    addRow('sanctions', topic, data.sanctionsHit ? `⚠ SANCTIONS HIT ${data.name||''}` : `clear ${data.name||''}`,
+      `Sanctions screened the party "${data.name}" (${data.customerId}) against the watchlist → ${data.sanctionsHit?'HIT — flagged':'no match'}. Sanctions is a pure subscriber; it joined with zero changes to the running agents.`, corr);
+  }
+  else if (event === 'error') {
+    addRow('error', topic, `${cap} error: ${data.error||''}`,
+      `${cap} hit a problem and emitted an error outcome without crashing. Poison input is dead-lettered at ingress, not retried forever.`, corr);
+  }
+}
+
+function bump(stage){ counts[stage]++; const e=document.getElementById('c-'+stage); if(e) e.textContent=counts[stage];
+  const el=document.getElementById('s-'+stage); if(el){ el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse'); } }
+// ---- live per-stage occupancy ("⚙ N now") ----------------------------------
+// Derived from stage-transition events per correlationId: an investigation is
+// "in" a stage from the previous stage's completion event until its own. This
+// is what makes the concurrency VISIBLE: several transactions inside different
+// agents at once - and when an agent is killed mid-burst, its badge freezes at
+// the number of investigations parked on its durable queue.
+const busy = {intake:0, fraud:0, enrich:0, decision:0};
+function setBusy(st, d){
+  if (!(st in busy)) return;
+  busy[st] = Math.max(0, busy[st] + d);
+  const e = document.getElementById('b-'+st);
+  if (e){ e.textContent = '⚙ ' + busy[st] + ' now'; e.classList.toggle('on', busy[st] > 0); }
+  const g = document.getElementById('gn-'+st);
+  if (g) g.classList.toggle('active', busy[st] > 0);
+}
+function zeroBusy(){ Object.keys(busy).forEach(k => { busy[k] = 0; setBusy(k, 0); }); }
+// Parallel fan-out (FraudInvestigator delegates FraudScoring AND Enrichment in
+// the same turn): after `normalized` a txn is inside BOTH stages at once, and it
+// enters Decision only when the SECOND of (scored, enriched) lands.
+const fan = {};
+function fanDone(corr){ fan[corr]=(fan[corr]||0)+1;
+  if(fan[corr]>=2){ delete fan[corr]; setBusy('decision', +1); } }
+// per-instance scorer counters (competing consumers): A×n · B×m
+const instCounts = {};
+function instLabel(){ return Object.keys(instCounts).sort().map(k=>k+'×'+instCounts[k]).join(' · '); }
+function setSub(id,txt){ const e=document.getElementById(id); if(e) e.textContent=txt; }
+function setSub2(id,txt){ const e=document.getElementById(id); if(e){ e.textContent=txt; e.className='stat up'; } }
+function joinSanctions(){ const el=document.getElementById('s-sanctions'); if(el) el.classList.remove('dim'); }
+function setVerdict(v, data){
+  const chip=document.getElementById('verdict'); chip.textContent=v||'—'; chip.className='vchip '+(v||'');
+  const m=document.getElementById('verdictMeta');
+  if(m) m.textContent = `txn ${data.txnId} · score ${data.fraudScore} · ${data.region}/${data.priority} · parser ${data.parserVersion}${data.sanctionsHit?' · sanctions hit':''}`;
+}
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function addRow(kind, topic, text, sub, corr){
+  const feed=document.getElementById('feed');
+  const t=new Date().toLocaleTimeString();
+  const detail=pendingDetail;                 // full payload captured for this event
+  const row=document.createElement('div'); row.className='row';
+  row.innerHTML=`<div class="line"><span class="t mono">${t}</span><span class="b"><span class="tag ${kind}">${kind}</span>${esc(text)} <span class="corr">${esc(corr||'')}</span></span></div>`
+    + `<div class="topic mono">${esc(topic)}</div>`
+    + (sub ? `<div class="sub2">${esc(sub)}</div>` : '');
+  const btn=document.createElement('button'); btn.className='details-btn'; btn.textContent='details';
+  btn.onclick=()=>showDetails({kind, topic, text, sub, corr, time:t, detail});
+  row.appendChild(btn);
+  feed.prepend(row);
+  while (feed.childElementCount>400) feed.removeChild(feed.lastChild);
+}
+function showDetails(o){
+  document.getElementById('modalTitle').textContent = (o.kind||'event').toUpperCase() + (o.time?(' · '+o.time):'');
+  document.getElementById('modalMeta').innerHTML =
+    `<span class="k">topic</span><span class="v">${esc(o.topic)}</span>`
+    + `<span class="k">correlationId</span><span class="v">${esc(o.corr||'—')}</span>`
+    + `<span class="k">summary</span><span class="v">${esc(o.text||'')}</span>`
+    + (o.sub?`<span class="k">detail</span><span class="v">${esc(o.sub)}</span>`:'');
+  const payload = o.detail ? (o.detail.payload||o.detail.envelope||{}) : {};
+  const pre=document.getElementById('modalJson'); pre.style.display='block';
+  pre.textContent = JSON.stringify(payload, null, 2);
+  document.getElementById('modalBack').classList.add('open');
+}
+function clearFeed(){
+  // one button clears BOTH observer panes: the text feed and the A2A flow
+  // graph (rebuild resets node sub-labels and any lit edges; live status
+  // re-asserts itself from vitals polling and the next events)
+  document.getElementById('feed').innerHTML='';
+  buildGraph();
+}
+function closeDetails(){ document.getElementById('modalBack').classList.remove('open'); }
+document.addEventListener('keydown', e=>{ if(e.key==='Escape') closeDetails(); });
+
+// ---- Per-agent "what is this?" info (the ? button on each tile) ----
+const AGENT_INFO = {
+  ingress:  {name:'Ingress Gateway', role:'Event → A2A bridge (not an LLM agent)',
+    topics:'in: acme/ops/fraud/flagged/>  ·  out: A2A task → Intake',
+    fn:'Consumes flagged-transaction events from its durable queue and turns each into an A2A task for the Intake agent. Malformed payloads are nacked and dead-lettered to the fraud DMQ — no agent ever sees poison.'},
+  intake:   {name:'Intake Agent', role:'Normalize & validate',
+    topics:'publishes acme/agent/intake/{received,normalized}',
+    fn:'Validates the raw event into a canonical record and derives region & priority via the versioned parser (v1 buggy / v2 fixed — the bug that drives the replay demo). Saves the record by correlationId and delegates to Fraud-Scoring.'},
+  fraud:    {name:'Fraud-Scoring Agent', role:'Risk analyst',
+    topics:'publishes acme/agent/fraud/scored',
+    fn:'Reasons over the deterministic red flags and transaction context to produce a 0–100 fraud risk score (deterministic when STUB_MODE=true, LLM-written otherwise), then delegates to Enrichment. Its scored event is what Sanctions subscribes to.'},
+  enrich:   {name:'Enrichment Agent', role:'Context augmentation',
+    topics:'publishes acme/agent/enrich/enriched',
+    fn:'Attaches customer history — prior disputes, average ticket, chargebacks — to the record, then delegates to Decision.'},
+  decision: {name:'Decision Agent', role:'Policy verdict · idempotent',
+    topics:'publishes acme/agent/decision/{decided,skipped}',
+    fn:'Applies deterministic policy thresholds to the score (REVIEW ≥ 40, DECLINE ≥ 75) → APPROVE / REVIEW / DECLINE. Idempotent on correlationId, so a replayed or redelivered event is never double-decided.'},
+  sanctions:{name:'Sanctions Agent', role:'Watchlist screening · late joiner (Beat 3)',
+    topics:'subscribes acme/agent/*/scored/>  ·  publishes acme/agent/sanctions/screened',
+    fn:'A pure subscriber: it screens the transacting party against the sanctions watchlist. It joins a running system live with zero changes to any other agent or producer — it simply starts consuming the existing scored-event stream.'},
+};
+function showAgentInfo(key){
+  const a=AGENT_INFO[key]; if(!a) return;
+  document.getElementById('modalTitle').textContent = a.name;
+  document.getElementById('modalMeta').innerHTML =
+    `<span class="k">role</span><span class="v">${esc(a.role)}</span>`
+    + `<span class="k">topics</span><span class="v">${esc(a.topics)}</span>`
+    + `<span class="k">function</span><span class="v prose">${esc(a.fn)}</span>`;
+  document.getElementById('modalJson').style.display='none';
+  document.getElementById('modalBack').classList.add('open');
+}
+
+// ---- Per-beat "what am I demoing?" explainers (the ? next to each beat) ----
+const BEAT_INFO = {
+  b1: { title:'Beat 1 · Inject a flagged transaction — "the demo that works"',
+    rows:[
+      ['the point','This is the agentic pipeline everyone builds and demos. One flagged transaction enters the mesh and a complete fraud investigation comes out — every hop fully decoupled over the broker. It looks effortless. Beats 2–4 are everything that goes wrong once this leaves your laptop.'],
+      ['what happens','Producer → Ingress GW → FraudInvestigator. The Orchestrator delegates Intake → Fraud-Scoring → Enrichment → Decision over A2A (hub-and-spoke) and collects each result. A single correlationId threads the whole flow.'],
+      ['watch on screen','Balls travel the A2A graph as the Orchestrator drives each hop; the Observer prints a distinct topic per hop ("topics fly"); the verdict chip lands APPROVE / REVIEW / DECLINE.'],
+      ['the buttons','Inject = the selected scenario. 🎲 Random = a fresh transaction across risk tiers → varied verdicts (mix shows on the v2 parser). ⚠ Sanctioned = force a watchlisted party. Inject burst = N distinct txns (sets up Beat 2). Inject poison = a malformed event that routes to the DMQ.'],
+    ]},
+  b2: { title:'Beat 2 · Kill & resume — "the broker saves you"',
+    rows:[
+      ['the point','The laptop demo dies the instant an agent crashes mid-request — work and tokens are lost, nothing recoverable. Here a crash is a non-event: the broker holds the in-flight work on a durable queue and hands it back on restart. There is ZERO retry code in the agent.'],
+      ['do this','Inject burst (10), then Kill Fraud-Scoring while they are flowing, then Restart Fraud-Scoring.'],
+      ['watch on screen','On kill, the graph flow visibly stalls at Fraud-Scoring (its packet fires but no response returns). On restart it drains and completes. (In the Solace UI, that agent\'s a2a queue depth climbs while down, then drains to 0.)'],
+      ['the deeper cut','You can also kill the FraudInvestigator itself (CLI: demo-op.sh kill orchestrator). Its task parks on its own durable queue and resumes on restart — "the conductor is just a participant with a mailbox."'],
+    ]},
+  b3: { title:'Beat 3 · Add an agent live — "zero-touch extensibility"',
+    rows:[
+      ['the point','Adding a compliance control to an orchestrated system means editing the orchestrator and redeploying everything. Here it is just a new subscriber. The Sanctions agent joins a RUNNING system and screens the next transaction with zero changes to any other agent, the producer, or the orchestrator.'],
+      ['do this','Click Sanctions up, then inject ⚠ Sanctioned.'],
+      ['watch on screen','The Sanctions tile un-dims; a sanctions/screened event appears; a sanctioned party that the fraud score alone would APPROVE (e.g. score 23) is DECLINED — "sanctions watchlist hit". Bring it up AFTER the pipeline is running to make the point land.'],
+      ['why it works','Sanctions simply subscribes to the existing acme/agent/*/scored/> stream — it taps Fraud-Scoring\'s output. Nobody delegates to it; it is pure pub/sub choreography, which is why extending the mesh is additive, not a redeploy.'],
+    ]},
+  b4: { title:'Beat 4 · Fix & replay — "recover from a bad decision"',
+    rows:[
+      ['the point','A parser bug (v1) mis-reads a cross-border transaction as domestic, so a genuinely risky txn is wrongly APPROVED. When a bug ships a wrong decision, you don\'t re-run the producer — the broker still has the original events. Fix the agent and replay from the log.'],
+      ['flip the verdict (main demo)','1) On Parser v1, inject apac-high → APPROVE (wrong, score 30). 2) Click v2 (fixed). 3) Click Clear dedup ↺. 4) Trigger replay → the original event reprocesses under v2 (region=APAC, score 75) and the verdict FLIPS to DECLINE, parserVersion v1 → v2. No new producer traffic.'],
+      ['why "Clear dedup" is required','Decision is idempotent on correlationId — once it has decided a txn it will NOT re-decide (it publishes decision/skipped). The original was already decided under v1, so a plain replay is SKIPPED and the verdict never changes. Clearing the dedup lets Decision re-decide with the corrected data. (Do NOT click Reset here — it also wipes the replay log, leaving nothing to replay.)'],
+      ['the idempotency guarantee','Now Trigger replay AGAIN without clearing dedup → Decision publishes decision/skipped. Same correlationId, no double decision. That is the safety half of the story: replaying is always safe. This is native Solace Message Replay, not glue code.'],
+    ]},
+};
+function showBeatInfo(key){
+  const b=BEAT_INFO[key]; if(!b) return;
+  document.getElementById('modalTitle').textContent = b.title;
+  document.getElementById('modalMeta').innerHTML =
+    b.rows.map(([k,v])=>`<span class="k">${esc(k)}</span><span class="v prose">${esc(v)}</span>`).join('');
+  document.getElementById('modalJson').style.display='none';
+  document.getElementById('modalBack').classList.add('open');
+}
+
+// ---- Per-BUTTON "what does this simulate?" hints (the small ? beside each button) ----
+const BTN_INFO = {
+  'b1-scenario':{t:'Beat 1 scenarios — what each flagged message is', rows:[
+    ['apac-high','A cross-border, high-value, card-not-present e-commerce txn: US card, Singapore merchant, $4,200, newish account (21 days). The headline case — its TRUE risk is APAC/high, but the v1 parser mis-tags it DOMESTIC/low. So on v1 it is wrongly APPROVED (score 30) and on v2 it correctly DECLINES (score 75). Drives Beats 1, 2 and 4.'],
+    ['domestic-low','An ordinary domestic, card-present POS purchase: US → US, $38.50, long-tenured customer (1450 days). No red flags → a clean APPROVE (score ~5). The baseline "happy path".'],
+    ['why a dropdown at all','Inject sends the SELECTED fixture deterministically - same transaction shape every click. Beat 4 depends on injecting exactly apac-high; domestic-low is the reproducible happy-path baseline. (The sanctioned case has its own ⚠ Sanctioned button.)'],
+  ]},
+  'b1-inject':{t:'Inject — the baseline run',d:'Publishes ONE flagged transaction (the selected scenario) to the ingress feed. It flows Producer → Ingress → Orchestrator → Intake → Fraud → Enrichment → Decision to a verdict. The "happy path" that proves the agentic pipeline works end to end.'},
+  'b1-random':{t:'🎲 Random — varied verdicts',d:'Mints a fresh transaction across risk tiers. On the v2 parser you get a spread of APPROVE / REVIEW / DECLINE; on v1 they ALL approve — the parser bug in action. Good for showing "v1 waves everything through, v2 catches the risky ones."'},
+  'b1-sanctioned':{t:'⚠ Sanctioned — compliance override',d:'Sends the deterministic watchlist-hit fixture: a mid-value ($980) card-not-present txn from Dmitri Volkov / C-3003, who is on the sanctions watchlist. The fraud score alone (23) always APPROVEs it, so the verdict hinges purely on Sanctions: UP → DECLINE on the watchlist hit (regulatory override); DOWN → it slips through. Drives Beat 3.'},
+  'b1-burst':{t:'Inject burst — pipelined concurrency',d:'Publishes N distinct transactions staggered ~1.2s apart. Watch several investigations occupy DIFFERENT agents simultaneously (txn 1 in Decision while txn 4 is in Fraud and txn 7 in Intake) — every agent runs many concurrent tasks; each investigation is sequential only within itself. Also the Beat-2 setup: kill an agent mid-burst and its durable queue parks the backlog, then drains on restart. (Fun fact: 10 concurrent investigations finish in roughly the time of one — measured 33s vs 30s.)'},
+  'b1-poison':{t:'Inject poison — quarantine a bad message',d:'Publishes a malformed (invalid-JSON) event. The ingress consumer fails to parse it and nacks; the broker redelivers 5× then dead-letters it to the fraud DMQ (acme/q/dmq/fraud). No agent ever sees it, nothing crashes — one bad event can\'t take down the system.'},
+  'b2-kill':{t:'Kill Fraud-Scoring — simulate a crash',d:'Stops the Fraud-Scoring agent process mid-flight. The Orchestrator\'s delegations to it now PARK on its durable A2A queue — the flow visibly stalls at Fraud in the graph. Work is held on the broker, not lost. No retry code anywhere.'},
+  'b2-scale2':{t:'⚖ Scale scorer ×2 — capacity by ADDITION',d:'Switches the FraudScoring A2A queue to NON-EXCLUSIVE and starts a SECOND instance (B) of the same agent from the same YAML. The broker load-balances scoring tasks across A and B — watch the Fraud tile show A×n · B×m and the burst drain roughly twice as fast. Nothing else changed: no producer edit, no conductor edit, no agent code. (The brief scorer restart parks in-flight work on the queue — nothing is lost.)'},
+  'b2-scale1':{t:'×1 — scale back in',d:'Stops instance B only. Anything B had in flight re-delivers to A — the queue held it. Scaling IN is as boring as scaling out, which is the point.'},
+  'b2-restart':{t:'Restart Fraud-Scoring — resume',d:'Starts Fraud-Scoring again. It rebinds its durable queue, drains the parked backlog, and the pipeline catches up exactly where it left off — the broker held everything while it was down.'},
+  'b3-up':{t:'Sanctions up — add an agent live',d:'Starts the Sanctions agent + its subscriber gateway into the RUNNING system. It just subscribes to the existing acme/agent/*/scored/> stream and screens the next transaction — zero changes to any other agent, the producer, or the orchestrator. Bring it up BEFORE injecting a sanctioned party.'},
+  'b3-down':{t:'Sanctions down — remove it',d:'Stops Sanctions and deletes its subscriber queue, so a later "up" only screens events from that new join (keeps the Beat-3 "it starts fresh" story clean).'},
+  'b4-v1':{t:'Parser v1 (buggy) — ship the bug',d:'Switches Intake to the v1 parser, which ignores the cross-border indicator and tags every transaction DOMESTIC/low. A genuinely risky cross-border, high-value txn is therefore under-scored (caps at 30) and wrongly APPROVED. Restarts Intake only.'},
+  'b4-v2':{t:'v2 (fixed) — deploy the fix',d:'Switches Intake to the corrected v2 parser, which honors cross-border → APAC/high. The same transaction now surfaces its true risk (score climbs to 75). Restarts Intake only.'},
+  'b4-cleardedup':{t:'Clear dedup ↺ — allow a re-decision',d:'Clears ONLY the idempotency dedup table so Decision will RE-decide the same correlationId on the next replay — this is what lets the verdict FLIP v1 APPROVE → v2 DECLINE. Skip it to instead demonstrate the "no double decision" guard. Does NOT touch the replay log (unlike Reset).'},
+  'b4-replay':{t:'Trigger replay — recover from the log',d:'Rebinds the ingress consumer with native Solace Message Replay (ReplayStrategy.all_messages). The broker replays the original flagged events; the live v2 agents reprocess them and the verdict corrects. Briefly restarts the gateway to rebind (that is how client-initiated replay works) — the agents are untouched.'},
+};
+function showBtnInfo(key){
+  const b=BTN_INFO[key]; if(!b) return;
+  document.getElementById('modalTitle').textContent = b.t;
+  document.getElementById('modalMeta').innerHTML = b.rows
+    ? b.rows.map(([k,v])=>`<span class="k">${esc(k)}</span><span class="v prose">${esc(v)}</span>`).join('')
+    : `<span class="k">simulates</span><span class="v prose">${esc(b.d)}</span>`;
+  document.getElementById('modalJson').style.display='none';
+  document.getElementById('modalBack').classList.add('open');
+}
+
+// ============ A2A flow graph (right pane) ============
+// Bespoke, choreography-tuned. Drives packet animation off fraudmesh/a2a/v1/>
+// (delegation requests/responses/discovery) and node labels off the acme/agent/>
+// business events. The Orchestrator lane stays a dim "not present · choreographed"
+// placeholder until a real FraudInvestigator card is discovered (then it lights up).
+const SVGNS='http://www.w3.org/2000/svg';
+// HUB-AND-SPOKE: Producer -> Ingress GW -> Orchestrator (top row); the Orchestrator
+// delegates to the four specialists (spokes) over A2A and collects each response.
+const GNODES = {
+  producer:    {cx:95,  cy:60,  w:82, h:36, label:'Producer',  sub:'flagged feed', color:'#8aa0b0'},
+  gateway:     {cx:270, cy:60,  w:104,h:40, label:'Ingress GW', sub:'A2A bridge',   color:'var(--ingress)'},
+  orchestrator:{cx:520, cy:60,  w:168,h:50, label:'Fraud Investigator Agent', sub:'(this console)', color:'#e0b23a', hub:1},
+  intake:      {cx:185, cy:238, w:98, h:40, label:'Intake',     sub:'normalize',    color:'var(--intake)'},
+  fraud:       {cx:395, cy:238, w:104,h:40, label:'Fraud',      sub:'score',        color:'var(--fraud)'},
+  enrich:      {cx:605, cy:238, w:98, h:40, label:'Enrich',     sub:'history',      color:'var(--enrich)'},
+  decision:    {cx:815, cy:238, w:104,h:40, label:'Decision',   sub:'verdict',      color:'var(--decision)'},
+  sanctions:   {cx:395, cy:322, w:104,h:38, label:'Sanctions',  sub:'screening',    color:'var(--sanctions)', dim:true},
+};
+const GEDGES = [['producer','gateway',0],['gateway','orchestrator',0],
+                ['orchestrator','intake',0],['orchestrator','fraud',0],
+                ['orchestrator','enrich',0],['orchestrator','decision',0],
+                ['fraud','sanctions',1]];
+// A2A agent-name → node; every specialist request/response goes through the hub.
+const A2A_NODE = {FraudInvestigator:'orchestrator',Intake:'intake',FraudScoring:'fraud',Enrichment:'enrich',Decision:'decision',Sanctions:'sanctions'};
+const PRED = {orchestrator:'gateway',intake:'orchestrator',fraud:'orchestrator',enrich:'orchestrator',decision:'orchestrator',sanctions:'fraud'};
+let gInFlight = null;   // specialist the orchestrator is currently awaiting
+
+function buildGraph(){
+  const svg=document.getElementById('graphSvg'); if(!svg) return;
+  let s='';
+  for(const [a,b,branch] of GEDGES){ const A=GNODES[a],B=GNODES[b];
+    s+=`<path class="gedge${branch?' branch':''}" id="ge-${a}-${b}" d="M ${A.cx} ${A.cy} L ${B.cx} ${B.cy}"/>`; }
+  for(const id in GNODES){ const n=GNODES[id];
+    s+=`<g class="gnode${n.dim?' dim':''}${n.hub?' hub':''}" id="gn-${id}" style="--accent:${n.color}">`
+      +`<circle class="ring" cx="${n.cx}" cy="${n.cy}" r="${n.hub?30:22}"/>`
+      +`<rect x="${n.cx-n.w/2}" y="${n.cy-n.h/2}" width="${n.w}" height="${n.h}" rx="9"/>`
+      +`<text class="nlabel" x="${n.cx}" y="${n.cy-1}" text-anchor="middle">${n.label}</text>`
+      +`<text class="nsub" id="gsub-${id}" x="${n.cx}" y="${n.cy+13}" text-anchor="middle">${n.sub}</text></g>`; }
+  svg.innerHTML=`<g id="gview">${s}</g>`;   // everything lives in a pan/zoom group
+  applyView();
+}
+// ---- pan / zoom on the SVG (keeps vectors crisp; packets ride the same group) ----
+let gt = {k:1, x:0, y:0};
+function applyView(){ const g=document.getElementById('gview'); if(g) g.setAttribute('transform',`translate(${gt.x} ${gt.y}) scale(${gt.k})`); }
+function gResetView(){ gt={k:1,x:0,y:0}; applyView(); }
+function gZoomBy(f, cx, cy){
+  const svg=document.getElementById('graphSvg'); if(!svg) return;
+  const ctm=svg.getScreenCTM(); const r=svg.getBoundingClientRect();
+  // pivot in SVG user-space (default: center of the pane)
+  const pt=svg.createSVGPoint(); pt.x=cx==null?r.left+r.width/2:cx; pt.y=cy==null?r.top+r.height/2:cy;
+  const p=pt.matrixTransform(ctm.inverse());
+  const nk=Math.min(6, Math.max(0.5, gt.k*f));
+  const wx=(p.x-gt.x)/gt.k, wy=(p.y-gt.y)/gt.k;      // content point under pivot
+  gt.k=nk; gt.x=p.x-wx*nk; gt.y=p.y-wy*nk; applyView();
+}
+function setupPanZoom(){
+  const svg=document.getElementById('graphSvg'); if(!svg||svg.__pz) return; svg.__pz=1;
+  svg.style.cursor='grab';
+  svg.addEventListener('wheel', e=>{ e.preventDefault(); gZoomBy(e.deltaY<0?1.12:1/1.12, e.clientX, e.clientY); }, {passive:false});
+  let drag=null;
+  svg.addEventListener('pointerdown', e=>{ drag={x:e.clientX,y:e.clientY,tx:gt.x,ty:gt.y}; svg.setPointerCapture(e.pointerId); svg.style.cursor='grabbing'; });
+  svg.addEventListener('pointermove', e=>{ if(!drag) return; const s=svg.getScreenCTM();
+    gt.x=drag.tx+(e.clientX-drag.x)/s.a; gt.y=drag.ty+(e.clientY-drag.y)/s.d; applyView(); });
+  const end=()=>{ drag=null; svg.style.cursor='grab'; };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  svg.addEventListener('dblclick', gResetView);
+}
+function gPacket(fromId,toId,kind){
+  const svg=document.getElementById('graphSvg'); const A=GNODES[fromId],B=GNODES[toId];
+  if(!svg||!A||!B) return;
+  const resp = kind==='resp';
+  const accent = resp?'#7fd8ff':(B.color||'#fff');
+  // light up the edge this event travels along (either orientation)
+  const edge = document.getElementById('ge-'+fromId+'-'+toId) || document.getElementById('ge-'+toId+'-'+fromId);
+  if(edge) edge.classList.add('flowing');
+  // a comet: a bright head + two fading trail dots
+  const layer=document.getElementById('gview')||svg;
+  const mk=(cls,r)=>{ const c=document.createElementNS(SVGNS,'circle');
+    c.setAttribute('class','gpacket'+(cls?' '+cls:'')); c.setAttribute('r',r);
+    c.setAttribute('style',`--accent:${accent}`); layer.appendChild(c); return c; };
+  const head=mk('', resp?6:8), t1=mk('trail', resp?4:5), t2=mk('trail', resp?2.5:3);
+  const dur=resp?750:950; let t0=null;
+  const at=(f)=>{ f=Math.max(0,Math.min(1,f)); return [A.cx+(B.cx-A.cx)*f, A.cy+(B.cy-A.cy)*f]; };
+  function step(ts){ if(t0==null)t0=ts; let k=(ts-t0)/dur; if(k>1)k=1;
+    const e=k*k*(3-2*k);
+    let p=at(e); head.setAttribute('cx',p[0]); head.setAttribute('cy',p[1]);
+    p=at(e-0.06); t1.setAttribute('cx',p[0]); t1.setAttribute('cy',p[1]);
+    p=at(e-0.12); t2.setAttribute('cx',p[0]); t2.setAttribute('cy',p[1]);
+    if(k<1) requestAnimationFrame(step);
+    else { head.remove(); t1.remove(); t2.remove(); if(edge) edge.classList.remove('flowing'); gBeat(toId); }
+  }
+  requestAnimationFrame(step);
+}
+function gActivate(id){ const g=document.getElementById('gn-'+id); if(g) g.classList.add('active'); }
+function gDeactivate(id){ if(typeof busy!=='undefined' && busy[id]>0) return;  // stay lit while occupied
+  const g=document.getElementById('gn-'+id); if(g) g.classList.remove('active'); }
+function gBeat(id){ const g=document.getElementById('gn-'+id); if(!g) return;
+  g.classList.remove('beat'); requestAnimationFrame(()=>g.classList.add('beat'));
+  setTimeout(()=>g.classList.remove('beat'),520); }
+function gLabel(id,text){ const t=document.getElementById('gsub-'+id); if(t) t.textContent=text; }
+function gUndim(id){ const g=document.getElementById('gn-'+id); if(g) g.classList.remove('dim'); }
+
+// The browser's MQTT subscription reliably receives discovery cards + the business
+// events (acme/agent/#), but NOT the large guaranteed A2A request/response payloads
+// (those are delivered to the durable agent queues, not fanned out to a direct
+// subscriber). So the flow is driven from the business events via gRoundTrip():
+// each specialist completion animates the Orchestrator dispatching to it and the
+// result coming back — the hub-and-spoke round trip. onA2A is a no-op hook.
+function onA2A(topic, payload){ /* A2A control-plane not animated (see gRoundTrip) */ }
+function gRoundTrip(id){                 // Orchestrator -> specialist -> Orchestrator
+  gActivate(id); gPacket('orchestrator', id, 'req');
+  setTimeout(()=>{ gPacket(id, 'orchestrator', 'resp'); gDeactivate(id); }, 1000);
+}
+// ---- draggable splitter (drag = resize, buttons = collapse/expand, dbl-click = 50/50) ----
+function setupSplitter(){
+  const split=document.getElementById('obsSplit'), sp=document.getElementById('obsSplitter'),
+        left=document.getElementById('paneFeed'), right=document.getElementById('paneGraph');
+  if(!split||!sp||!left||!right) return;
+  let pct=50;
+  try{ pct=Math.min(85, Math.max(15, parseFloat(localStorage.getItem('sam.split'))||50)); }catch(e){}
+  function sync(){
+    const bl=document.getElementById('splLeft'), br=document.getElementById('splRight');
+    const lc=left.classList.contains('collapsed'), rc=right.classList.contains('collapsed');
+    if(bl){ bl.textContent=lc?'⇥':'⇤'; bl.title=lc?'restore the feed':'collapse the feed (dock divider left)'; }
+    if(br){ br.textContent=rc?'⇤':'⇥'; br.title=rc?'restore the flow pane':'collapse the flow pane (dock divider right)'; }
+  }
+  function apply(){
+    left.classList.remove('collapsed'); right.classList.remove('collapsed');
+    left.style.flex=`0 0 calc(${pct}% - 7px)`; right.style.flex='1 1 auto';
+    try{ localStorage.setItem('sam.split', String(pct)); }catch(e){}
+    sync();
+  }
+  function collapse(side){
+    left.classList.toggle('collapsed', side==='left');
+    right.classList.toggle('collapsed', side==='right');
+    (side==='left'?right:left).style.flex='1 1 auto';
+    sync();
+  }
+  document.getElementById('splLeft').onclick=(e)=>{ e.stopPropagation();
+    left.classList.contains('collapsed') ? apply() : collapse('left'); };
+  document.getElementById('splRight').onclick=(e)=>{ e.stopPropagation();
+    right.classList.contains('collapsed') ? apply() : collapse('right'); };
+  let drag=false;
+  sp.addEventListener('pointerdown', e=>{ if(e.target.closest('.splbtn')) return;
+    drag=true; sp.setPointerCapture(e.pointerId); });
+  sp.addEventListener('pointermove', e=>{ if(!drag) return;
+    const r=split.getBoundingClientRect();
+    pct=Math.min(85, Math.max(15, (e.clientX-r.left)/r.width*100));
+    apply(); });
+  const end=()=>{ drag=false; };
+  sp.addEventListener('pointerup', end); sp.addEventListener('pointercancel', end);
+  sp.addEventListener('dblclick', ()=>{ pct=50; apply(); });
+  apply();
+}
+
+// ---- Producer: inject events directly via MQTT (a legit producer action) ----
+const SCENARIOS = {
+  'apac-high':    {txnId:'TXN-8F3A', amount:4200.0, currency:'USD', mcc:'5732', cardPresent:false, channel:'ecommerce', originCountry:'US', txnCountry:'SG', party:{customerId:'C-1007', name:'Jordan Avery', accountAgeDays:21}},
+  'domestic-low': {txnId:'TXN-1A2B', amount:38.5,  currency:'USD', mcc:'5411', cardPresent:true,  channel:'pos',       originCountry:'US', txnCountry:'US', party:{customerId:'C-2001', name:'Riley Brooks', accountAgeDays:1450}},
+  'watchlist-hit':{txnId:'TXN-W9X8', amount:980.0, currency:'USD', mcc:'6051', cardPresent:false, channel:'ecommerce', originCountry:'AE', txnCountry:'AE', party:{customerId:'C-3003', name:'Dmitri Volkov', accountAgeDays:12}},
+};
+// Every Inject is a UNIQUE transaction (like real life) — a fresh txnId/correlationId
+// per event — so an agent's per-correlationId session is never reused/corrupted across
+// runs. (The idempotency + replay story is driven by the broker REPLAYING the original
+// events with their original corrIds, not by re-clicking Inject.)
+let injSeq = 0;
+function newUid(){ return (Date.now().toString(36).slice(-4) + (injSeq++).toString(36)).toUpperCase(); }
+function mkEvent(key, uid, idx){
+  const base = JSON.parse(JSON.stringify(SCENARIOS[key]));
+  base.txnId = base.txnId + '-' + uid + (idx!=null ? '-'+String(idx).padStart(3,'0') : '');
+  base.correlationId = 'corr-' + base.txnId;
+  return { topic:`acme/ops/fraud/flagged/v1/${base.txnId}`, payload:base };
+}
+function pub(ev){ client.publish(ev.topic, JSON.stringify(ev.payload), {qos:1}); }
+function injectOne(){ pub(mkEvent(document.getElementById('scenario').value, newUid(), null)); }
+function injectBurst(){ const k=document.getElementById('scenario').value; const n=+document.getElementById('burst').value||10;
+  // Staggered ~1.2s apart so the investigations DE-PHASE: published all at
+  // once they march through the stages in lock-step (everyone in Intake, then
+  // everyone in Fraud...), which reads as sequential coordination even though
+  // each agent is running many concurrent tasks. Staggering spreads them so
+  // you can SEE different transactions in different agents at the same time.
+  const uid=newUid(); for(let i=1;i<=n;i++) setTimeout(()=>pub(mkEvent(k, uid, i)), (i-1)*1200); }
+function injectPoison(){ client.publish('acme/ops/fraud/flagged/v1/BAD999', '{ this is : not valid json', {qos:1}); }
+
+// --- Randomized transaction generator ---------------------------------------
+// Mints a fresh transaction across a spread of risk tiers so verdicts VARY. On the
+// v2 (fixed) parser this yields a mix of APPROVE / REVIEW / DECLINE; on v1 (buggy)
+// they ALL approve — which is itself the point (v1 is blind to cross-border risk).
+const R_HOME=['US','CA'], R_FOREIGN=['SG','IN','JP','AU','HK','GB','DE','FR','AE','BR','MX'];
+const R_RISKY_MCC=['5732','6051','7995','5967','4829'], R_SAFE_MCC=['5411','5812','4900','5999','5541'];
+const R_NAMES=['Jordan Avery','Riley Brooks','Sam Carter','Alex Kim','Dana Lee','Morgan Diaz','Casey Ng','Taylor Reed','Jamie Fox','Robin Shah'];
+const rpick=a=>a[Math.floor(Math.random()*a.length)];
+const rint=(lo,hi)=>Math.floor(lo+Math.random()*(hi-lo+1));
+const ramt=(lo,hi)=>Math.round((lo+Math.random()*(hi-lo))*100)/100;
+function randTxn(){
+  const r=Math.random(), tier = r<0.30?'low' : r<0.65?'med' : 'high';
+  const origin=rpick(R_HOME); let txnCountry,amount,cardPresent,mcc,age;
+  if(tier==='low'){ txnCountry=origin; amount=ramt(10,400); cardPresent=true; mcc=rpick(R_SAFE_MCC); age=rint(200,3000); }
+  else if(tier==='med'){ txnCountry=rpick(R_FOREIGN); amount=Math.random()<0.5?ramt(1200,6000):ramt(50,400);
+    cardPresent=Math.random()<0.5; mcc=Math.random()<0.5?rpick(R_RISKY_MCC):rpick(R_SAFE_MCC); age=Math.random()<0.5?rint(1,29):rint(200,3000); }
+  else { txnCountry=rpick(R_FOREIGN); amount=ramt(1500,9000); cardPresent=false; mcc=rpick(R_RISKY_MCC); age=rint(1,25); }
+  // ~10% a sanctioned party -> DECLINE via Sanctions (only bites if Sanctions is up)
+  const party = Math.random()<0.10 ? {customerId:'C-3003',name:'Dmitri Volkov',accountAgeDays:age}
+    : {customerId:'C-'+rint(1000,9999), name:rpick(R_NAMES), accountAgeDays:age};
+  return {txnId:'TXN-RND', amount, currency:'USD', mcc, cardPresent, channel:cardPresent?'pos':'ecommerce', originCountry:origin, txnCountry, party};
+}
+function injectRandom(){
+  const base=randTxn(), uid=newUid();
+  base.txnId=base.txnId+'-'+uid; base.correlationId='corr-'+base.txnId;
+  pub({ topic:`acme/ops/fraud/flagged/v1/${base.txnId}`, payload:base });
+}
+// Force a transaction from a KNOWN sanctioned party (Dmitri Volkov / C-3003), with
+// otherwise-varied attributes. Screened as a HIT once Sanctions is up (Beat 3) ->
+// DECLINE regardless of the fraud score. If Sanctions is down it slips through.
+function injectSanctioned(){
+  // The deterministic watchlist-hit fixture ($980, score 23, Dmitri Volkov /
+  // C-3003): the fraud score ALONE always approves it, so the verdict hinges
+  // purely on whether Sanctions is up. (A randomized txn could land in the
+  // high-risk tier and DECLINE on score alone, muddying the Beat-3 point.)
+  pub(mkEvent('watchlist-hit', newUid(), null));
+}
+
+// ---- Ops actions go through the backend op hook ----
+async function op(action, target){
+  try {
+    const r=await fetch('/api/op',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,target})});
+    const j=await r.json(); addRow('ingress', `op:${action} ${target}`, `op ${action} ${target}: ${j.status||''}`, j.detail||'', '');
+    // immediate feedback: the Intake tile otherwise keeps the LAST inject's
+    // parser badge, which looks like the switch did not take effect
+    if (action==='parser' && j.status!=='error'){ setSub('d-intake', 'normalize · '+target); gLabel('intake', target+' (restarted)'); }
+  } catch(e){ addRow('error','op','op '+action+' failed: '+e.message,'',''); }
+}
+async function resetAll(){
+  Object.keys(counts).forEach(k => { counts[k]=0; const e=document.getElementById('c-'+k); if(e) e.textContent='0'; });
+  zeroBusy(); Object.keys(fan).forEach(k=>delete fan[k]); Object.keys(instCounts).forEach(k=>delete instCounts[k]);
+  document.getElementById('feed').innerHTML='';
+  document.getElementById('verdict').textContent='—'; document.getElementById('verdict').className='vchip';
+  document.getElementById('verdictMeta').textContent='';
+  try {
+    const r=await fetch('/api/op',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'reset',target:''})});
+    const j=await r.json();
+    addRow('ingress','op:reset','reset', `Full reset — ${j.detail||'ok'}. Feed + counters cleared; DMQs purged; replay log reset (only events injected from now on are replayable).`, '');
+  } catch(e){ addRow('error','op:reset','reset failed: '+e.message,'',''); }
+}
+
+// ---- Agent running/stopped status + backlog (from SEMP queue vitals) ----
+function stageForQueue(name){
+  if (/\/a2a\/Intake$/i.test(name)) return 'intake';
+  if (/\/a2a\/FraudScoring$/i.test(name)) return 'fraud';
+  if (/\/a2a\/Enrichment$/i.test(name)) return 'enrich';
+  if (/\/a2a\/Decision$/i.test(name)) return 'decision';
+  if (/\/a2a\/Sanctions$/i.test(name)) return 'sanctions';
+  if (/ingress\/fraud$/i.test(name)) return 'ingress';
+  return null;
+}
+function setStatus(stage, bind){
+  const el=document.getElementById('st-'+stage); if(!el) return;
+  if (stage==='sanctions' && (bind==null || bind===0)) return; // keep "not joined" until it screens
+  if (bind==null || bind==='?'){ el.textContent='—'; el.className='stat'; }
+  else if (bind>=1){ el.textContent='● running'; el.className='stat up'; if(stage==='sanctions') joinSanctions(); }
+  else { el.textContent='● stopped'; el.className='stat down'; }
+}
+// (The per-tile "parked on broker" depth counter was removed — the A2A-flow graph
+// already shows the Beat-2 story: the flow stalls at a killed agent and resumes on
+// restart, without a number that needs out-of-context explaining.)
+async function pollVitals(){
+  try {
+    const v=await (await fetch('/api/vitals')).json();
+    // /api/vitals still drives the pipeline-tile status + "parked on broker" backlog,
+    // even though the standalone Broker-vitals panel was removed.
+    const el=document.getElementById('vitals'); if(el) el.innerHTML='';
+    (v.queues||[]).forEach(q=>{
+      const st=stageForQueue(q.name); if(st){ setStatus(st, q.consumers); }
+      if(!el) return;
+      const isDmq=/DEAD_MSG|\/dmq\//i.test(q.name);
+      const dot = q.consumers==null ? '' : `<span class="dot2 ${q.consumers>=1?'on':'off'}"></span>`;
+      const d=document.createElement('div'); d.className='vital'+(isDmq?' dmq':'');
+      d.innerHTML=`<span class="qn">${dot}${esc(q.name)}</span><span class="d ${q.depth>0?'hot':''}">${q.depth}</span>`;
+      el.appendChild(d);
+    });
+    if(el && !(v.queues||[]).length){ el.innerHTML=`<div class="vital"><span class="qn">${esc(v.detail||'no SEMP data')}</span><span class="d">—</span></div>`; }
+  } catch(e){}
+  setTimeout(pollVitals, 2000);
+}
+
+boot();
+</script>
+</body>
+</html>

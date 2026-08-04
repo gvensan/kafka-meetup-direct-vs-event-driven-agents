@@ -1,0 +1,27 @@
+# Python logging dictConfig for the SAM processes (referenced by
+# LOGGING_CONFIG_PATH in .env). Keeps stdout readable on stage; full detail to
+# per-process files under logs/.
+version: 1
+disable_existing_loggers: false
+
+formatters:
+  brief:
+    format: "%(asctime)s %(levelname)-5s %(name)s: %(message)s"
+    datefmt: "%H:%M:%S"
+
+handlers:
+  console:
+    class: logging.StreamHandler
+    level: INFO
+    formatter: brief
+    stream: ext://sys.stdout
+
+root:
+  level: INFO
+  handlers: [console]
+
+loggers:
+  fraud:
+    level: INFO
+    handlers: [console]
+    propagate: false

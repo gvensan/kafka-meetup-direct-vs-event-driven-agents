@@ -1,0 +1,78 @@
+# Enrichment agent (spec §8.3) — attaches customer history & contextual signals
+# (deterministic lookups against fixtures).
+
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: enrichment_agent.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: "Enrichment__app"
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+      temporary_queue: false
+
+      # Horizontal scaling prerequisite: a NON-EXCLUSIVE durable queue lets multiple
+      # instances of this agent bind and the broker round-robin tasks across them
+      # (demo-op.sh scale <agent> <n>). NOTE: SAM 1.28's app layer does NOT forward
+      # this flag to its implicit broker_input (fixed allowlist in
+      # solace_ai_connector/flow/app.py), so the access type is enforced broker-side:
+      # demo-op `scale` and broker-setup.sh PATCH the queue via SEMP. The flag is
+      # kept declaratively for when SAM forwards it.
+      queue_non_exclusive: true
+    app_config:
+      namespace: "${NAMESPACE}"
+      supports_streaming: true
+      agent_name: "Enrichment"
+      display_name: "Enrichment Agent"
+      model: *planning_model
+
+      instruction: |
+        You are the Enrichment agent — a specialist worker in an orchestrated
+        fraud investigation. The FraudInvestigator calls you; you do ONE job and
+        return, FAST. Be terse — do NOT write any analysis or narrative. When you
+        receive a correlationId:
+        1. Call `enrich_customer` with the correlationId.
+        2. Reply with ONLY the correlationId (e.g. `corr-TXN-123`) and nothing else.
+           Do NOT delegate — the FraudInvestigator drives the next step.
+
+      tools:
+        - tool_type: python
+          component_base_path: "."
+          component_module: "src.tools.enrich_customer"
+          function_name: "enrich_customer"
+
+      session_service:
+        type: "sql"
+        default_behavior: "PERSISTENT"
+        database_url: "${ENRICH_DATABASE_URL, sqlite:///db/enrichment.db}"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+      enable_artifact_content_instruction: true
+      data_tools_config: *default_data_tools_config
+      auto_summarization: *default_auto_summarization
+
+      agent_card:
+        description: |
+          Attach deterministic customer history and contextual signals to a
+          scored transaction.
+        defaultInputModes: [text]
+        defaultOutputModes: [text, file]
+        skills:
+          - id: enrich_customer
+            name: Enrich Customer History
+            description: Look up prior disputes, average ticket and chargebacks for the transaction's customer and attach them to the record.
+
+      agent_card_publishing:
+        interval_seconds: 10
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["*"]
+        deny_list: []
+        request_timeout_seconds: 600

@@ -1,0 +1,45 @@
+# Fraud ingress gateway (spec §9).
+#
+# Hosted by SAM's GenericGateway, which dynamically loads our FraudIngressAdapter.
+# The adapter opens its own durable Solace consumer on acme/ops/fraud/> and turns
+# each flagged-transaction event into an A2A task addressed to the Intake agent.
+
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: fraud_ingress.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: fraud_ingress_gateway
+    app_base_path: .
+    app_module: solace_agent_mesh.gateway.generic.app   # GenericGatewayApp
+    broker:
+      # A2A control plane (discovery / responses) — same broker as the agents.
+      <<: *broker_connection
+
+    app_config:
+      namespace: "${NAMESPACE}"
+      gateway_id: "fraud-ingress-gw"
+      artifact_service: *default_artifact_service
+
+      # Ingress has no human user; this identity passes the auth gate.
+      default_user_identity: "fraud-bus"
+
+      gateway_adapter: "src.fraud_ingress.adapter.FraudIngressAdapter"
+      adapter_config:
+        broker_url: "${SOLACE_BROKER_URL, tcp://localhost:55554}"
+        broker_vpn: "${SOLACE_BROKER_VPN, default}"
+        broker_username: "${SOLACE_BROKER_USERNAME, default}"
+        broker_password: "${SOLACE_BROKER_PASSWORD, default}"
+        queue_name: "acme/q/ingress/fraud"
+        temporary_queue: false        # durable ingress queue
+        topic: "acme/ops/fraud/>"
+        # Hand the flagged event to the FraudInvestigator, which drives the
+        # Intake -> Fraud -> Enrich -> Decision pipeline (hub-and-spoke A2A).
+        target_agent: "FraudInvestigator"
+        # Poison -> fraud-scoped DMQ after N tries. The DMQ target
+        # (acme/q/dmq/fraud) is set on the queue by scripts/broker-setup.sh; the
+        # adapter binds to that pre-provisioned queue and preserves the setting.
+        max_redelivery_count: 5

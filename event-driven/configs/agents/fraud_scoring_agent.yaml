@@ -1,0 +1,89 @@
+# Fraud-scoring agent (spec §8.2) — the one real LLM agent. Reasons over the
+# normalized record + deterministic red flags and produces a fraud risk score +
+# rationale. STUB_MODE makes the score deterministic (free, on-stage default).
+
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: fraud_scoring_agent.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: "FraudScoring__app"
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+      # Durable A2A queue: kill FraudScoring mid-burst and its work parks here
+      # (Beat 2 core). Restart drains it — no retry code in the agent.
+      temporary_queue: false
+
+      # Horizontal scaling prerequisite: a NON-EXCLUSIVE durable queue lets multiple
+      # instances of this agent bind and the broker round-robin tasks across them
+      # (demo-op.sh scale <agent> <n>). NOTE: SAM 1.28's app layer does NOT forward
+      # this flag to its implicit broker_input (fixed allowlist in
+      # solace_ai_connector/flow/app.py), so the access type is enforced broker-side:
+      # demo-op `scale` and broker-setup.sh PATCH the queue via SEMP. The flag is
+      # kept declaratively for when SAM forwards it.
+      queue_non_exclusive: true
+    app_config:
+      namespace: "${NAMESPACE}"
+      supports_streaming: true
+      agent_name: "FraudScoring"
+      display_name: "Fraud-Scoring Agent"
+      model: *planning_model
+
+      instruction: |
+        You are the Fraud-Scoring agent — a specialist worker in an orchestrated
+        fraud investigation. The FraudInvestigator calls you; you do ONE job and
+        return, FAST. Be terse — do NOT write any analysis, narrative, or
+        explanation. When you receive a correlationId, in order:
+        1. Call `precheck_rules` with the correlationId.
+        2. Immediately call `score_fraud` with the correlationId, a one-line
+           `llm_rationale`, and an `llm_score` 0-100. (STUB_MODE computes the score
+           deterministically and ignores your value — expected and safe. Do NOT
+           reason about the score; just pass a number.)
+        3. Reply with ONLY the correlationId (e.g. `corr-TXN-123`) and nothing else.
+           Do NOT delegate — the FraudInvestigator drives the next step.
+
+      tools:
+        - tool_type: python
+          component_base_path: "."
+          component_module: "src.tools.precheck_rules"
+          function_name: "precheck_rules"
+        - tool_type: python
+          component_base_path: "."
+          component_module: "src.tools.score_fraud"
+          function_name: "score_fraud"
+
+      session_service:
+        type: "sql"
+        default_behavior: "PERSISTENT"
+        database_url: "${FRAUD_DATABASE_URL, sqlite:///db/fraud_scoring.db}"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+      enable_artifact_content_instruction: true
+      data_tools_config: *default_data_tools_config
+      auto_summarization: *default_auto_summarization
+
+      agent_card:
+        description: |
+          Reason over a normalized transaction and its deterministic red flags to
+          produce a fraud risk score (0-100) with a rationale.
+        defaultInputModes: [text]
+        defaultOutputModes: [text, file]
+        skills:
+          - id: score_fraud
+            name: Score Fraud Risk
+            description: Produce a 0-100 fraud risk score and rationale for a transaction, grounded in deterministic pre-check red flags.
+
+      agent_card_publishing:
+        interval_seconds: 10
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["*"]
+        deny_list: []
+        request_timeout_seconds: 600

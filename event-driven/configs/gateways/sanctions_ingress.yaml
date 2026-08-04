@@ -1,0 +1,38 @@
+# Sanctions subscriber gateway (spec §8.5, Beat 3) — started LIVE in Beat 3.
+#
+# Hosted by SAM's GenericGateway, which loads our SanctionsIngressAdapter. The
+# adapter binds a durable queue to acme/agent/*/scored/> (every scoring result)
+# and turns each into an A2A task addressed to the Sanctions agent. Bringing this
+# online requires ZERO changes to any running agent or producer (spec G5).
+
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: sanctions_ingress.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: sanctions_ingress_gateway
+    app_base_path: .
+    app_module: solace_agent_mesh.gateway.generic.app
+    broker:
+      <<: *broker_connection
+
+    app_config:
+      namespace: "${NAMESPACE}"
+      gateway_id: "sanctions-ingress-gw"
+      artifact_service: *default_artifact_service
+      default_user_identity: "sanctions-bus"
+
+      gateway_adapter: "src.sanctions_ingress.adapter.SanctionsIngressAdapter"
+      adapter_config:
+        broker_url: "${SOLACE_BROKER_URL, tcp://localhost:55554}"
+        broker_vpn: "${SOLACE_BROKER_VPN, default}"
+        broker_username: "${SOLACE_BROKER_USERNAME, default}"
+        broker_password: "${SOLACE_BROKER_PASSWORD, default}"
+        queue_name: "acme/q/sanctions/scored"
+        temporary_queue: false
+        topic: "acme/agent/*/scored/>"   # the slide-24 wildcard subscription
+        target_agent: "Sanctions"
+        max_redelivery_count: 5

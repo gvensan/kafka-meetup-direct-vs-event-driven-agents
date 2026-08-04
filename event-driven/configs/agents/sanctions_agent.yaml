@@ -1,0 +1,87 @@
+# Sanctions-screening agent (spec §8.5, Beat 3) — joins LIVE in Beat 3.
+#
+# Sanctions is a PURE event subscriber, NOT in the A2A delegation chain. Its
+# companion gateway (configs/gateways/sanctions_ingress.yaml) subscribes to
+# `acme/agent/*/scored/>` and hands each scored transaction's correlationId to
+# this agent. Starting it requires ZERO changes to any running agent or producer
+# — that is the slide-38 payoff (spec G5).
+
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: sanctions_agent.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: "Sanctions__app"
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+      temporary_queue: false
+
+      # Horizontal scaling prerequisite: a NON-EXCLUSIVE durable queue lets multiple
+      # instances of this agent bind and the broker round-robin tasks across them
+      # (demo-op.sh scale <agent> <n>). NOTE: SAM 1.28's app layer does NOT forward
+      # this flag to its implicit broker_input (fixed allowlist in
+      # solace_ai_connector/flow/app.py), so the access type is enforced broker-side:
+      # demo-op `scale` and broker-setup.sh PATCH the queue via SEMP. The flag is
+      # kept declaratively for when SAM forwards it.
+      queue_non_exclusive: true
+    app_config:
+      namespace: "${NAMESPACE}"
+      supports_streaming: true
+      agent_name: "Sanctions"
+      display_name: "Sanctions-Screening Agent"
+      model: *planning_model
+
+      instruction: |
+        You are the Sanctions-Screening agent. You react to every scored
+        transaction in the mesh. You do ONE job and return, FAST. Be terse —
+        do NOT write any analysis or narrative. When you receive a
+        correlationId:
+        1. Call `screen_party` with the correlationId EXACTLY ONCE. The tool
+           returns a final answer (`sanctionsHit` true/false or an error) — do
+           NOT call it again, do NOT retry, do NOT verify.
+        2. Reply in ONE line: the correlationId and either "sanctions HIT" or
+           "clear" (or the error). Then STOP. You do NOT delegate to any other
+           agent — you are an independent screener, not part of the
+           investigation chain.
+
+      tools:
+        - tool_type: python
+          component_base_path: "."
+          component_module: "src.tools.screen_party"
+          function_name: "screen_party"
+
+      session_service:
+        type: "sql"
+        default_behavior: "PERSISTENT"
+        database_url: "${SANCTIONS_DATABASE_URL, sqlite:///db/sanctions.db}"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+      enable_artifact_content_instruction: true
+      data_tools_config: *default_data_tools_config
+      auto_summarization: *default_auto_summarization
+
+      agent_card:
+        description: |
+          Screen a transaction's party against a sanctions watchlist and publish
+          the finding. Pure event subscriber — not in the delegation chain.
+        defaultInputModes: [text]
+        defaultOutputModes: [text, file]
+        skills:
+          - id: screen_party
+            name: Screen Party
+            description: Deterministically check the transaction party against a sanctions watchlist and record the hit/no-hit finding.
+
+      agent_card_publishing:
+        interval_seconds: 10
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["*"]
+        deny_list: []
+        request_timeout_seconds: 600

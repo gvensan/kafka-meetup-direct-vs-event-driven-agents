@@ -1,0 +1,79 @@
+# Decision agent (spec §8.4) — applies policy to score + enrichment + sanctions
+# and emits a verdict (APPROVE | REVIEW | DECLINE). Idempotent on correlationId.
+
+log:
+  stdout_log_level: INFO
+  log_file_level: DEBUG
+  log_file: decision_agent.log
+
+!include ../shared_config.yaml
+
+apps:
+  - name: "Decision__app"
+    app_base_path: .
+    app_module: solace_agent_mesh.agent.sac.app
+    broker:
+      <<: *broker_connection
+      temporary_queue: false
+
+      # Horizontal scaling prerequisite: a NON-EXCLUSIVE durable queue lets multiple
+      # instances of this agent bind and the broker round-robin tasks across them
+      # (demo-op.sh scale <agent> <n>). NOTE: SAM 1.28's app layer does NOT forward
+      # this flag to its implicit broker_input (fixed allowlist in
+      # solace_ai_connector/flow/app.py), so the access type is enforced broker-side:
+      # demo-op `scale` and broker-setup.sh PATCH the queue via SEMP. The flag is
+      # kept declaratively for when SAM forwards it.
+      queue_non_exclusive: true
+    app_config:
+      namespace: "${NAMESPACE}"
+      supports_streaming: true
+      agent_name: "Decision"
+      display_name: "Decision Agent"
+      model: *planning_model
+
+      instruction: |
+        You are the Decision agent — the final authority in a fraud-investigation
+        pipeline. Be terse — do NOT write any analysis or narrative. When you
+        receive a correlationId:
+        1. Call `decide` with the correlationId.
+        2. Reply in ONE line: the correlationId and the verdict (APPROVE / REVIEW /
+           DECLINE), or "skipped" if the tool returns status "skipped" (already
+           decided — a replay/redelivery, avoid a duplicate). Do NOT delegate;
+           Decision is the end of the chain.
+
+      tools:
+        - tool_type: python
+          component_base_path: "."
+          component_module: "src.tools.decide"
+          function_name: "decide"
+
+      session_service:
+        type: "sql"
+        default_behavior: "PERSISTENT"
+        database_url: "${DECISION_DATABASE_URL, sqlite:///db/decision.db}"
+      artifact_service: *default_artifact_service
+      artifact_handling_mode: "reference"
+      enable_embed_resolution: true
+      enable_artifact_content_instruction: true
+      data_tools_config: *default_data_tools_config
+      auto_summarization: *default_auto_summarization
+
+      agent_card:
+        description: |
+          Apply fraud policy to a scored, enriched transaction and emit an
+          idempotent verdict (APPROVE | REVIEW | DECLINE).
+        defaultInputModes: [text]
+        defaultOutputModes: [text, file]
+        skills:
+          - id: decide
+            name: Decide Verdict
+            description: Apply policy over fraud score, customer history and sanctions to emit an APPROVE/REVIEW/DECLINE verdict, deduplicated on correlationId.
+
+      agent_card_publishing:
+        interval_seconds: 10
+      agent_discovery:
+        enabled: true
+      inter_agent_communication:
+        allow_list: ["*"]
+        deny_list: []
+        request_timeout_seconds: 600
