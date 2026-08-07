@@ -38,7 +38,7 @@ Python **3.12** with Solace Agent Mesh installed (the `solace-agent-mesh` CLI mu
 be on `PATH`, or set `SAM_CLI` to its full path).
 
 ```bash
-cp .env.example .env
+cp env.example .env
 pip install -r requirements.txt
 pip install -r dashboard/backend/requirements.txt
 ```

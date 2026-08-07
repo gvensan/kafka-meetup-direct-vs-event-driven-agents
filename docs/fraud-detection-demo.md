@@ -437,14 +437,14 @@ dashboard/
   backend/requirements.txt
 scripts/{run-all,stop-all,demo-op}.sh  inject.py  broker-setup.sh
 data/idempotency.db                       (gitignored; reset between runs)
-.env.example   .gitignore   requirements.txt   README.md   DEMO_RUN.md
+env.example   .gitignore   requirements.txt   README.md   DEMO_RUN.md
 ```
 
 ---
 
 ## 15. Environment & config
 
-`.env.example` ships safe local-broker defaults; only secrets are blank.
+`env.example` ships safe local-broker defaults; only secrets are blank.
 
 ```
 NAMESPACE=sam/
@@ -514,7 +514,7 @@ The bug must live in a **deterministic tool**, not the LLM, so it is repeatable 
 
 ## 18. Build sequence (suggested milestones for Claude Code)
 
-1. **Scaffold + shared core.** Repo layout, `.env.example`, `requirements.txt`, `src/shared/*`
+1. **Scaffold + shared core.** Repo layout, `env.example`, `requirements.txt`, `src/shared/*`
    (topics, events, parser v1/v2, idempotency, fixtures, publisher). Unit-test parser + idempotency.
 2. **Ingress gateway.** `fraud_ingress` adapter + YAML; durable queue; poison nack. Verify backlog
    parks/drains with the gateway down/up (no agents/model needed).

@@ -38,7 +38,7 @@ business events go out as HTTP telemetry instead of broker topics.
 ## Run
 
 ```bash
-cp .env.example .env       # fill in LLM_SERVICE_* (LiteLLM convention)
+cp env.example .env        # fill in LLM_SERVICE_* (LiteLLM convention)
 scripts/run-all.sh         # console backend + 4 specialists + orchestrator
 # open http://localhost:8003
 ```

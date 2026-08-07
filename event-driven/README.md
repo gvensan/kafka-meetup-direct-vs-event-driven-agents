@@ -134,7 +134,7 @@ these values — e.g. `openai/gpt-4o-mini` (+ that endpoint/key) or
 ## Install & configure
 
 ```bash
-cp .env.example .env          # safe local defaults
+cp env.example .env           # safe local defaults
 # Then edit .env and set the model key (see "Model configuration" above):
 #   LLM_SERVICE_API_KEY="sk-..."     # required for the live agent chain
 # Optional: set the interpreter that has solace + fastapi installed, e.g.
